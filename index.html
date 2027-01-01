@@ -89,6 +89,7 @@
       margin: 0;
       padding: 0;
       width: 100%;
+      min-height: 100vh;
       min-height: 100dvh;
       overflow-x: clip;
       background: var(--bg);
@@ -129,6 +130,7 @@
     /* Layout Shell */
     .app-shell {
       display: flex;
+      min-height: 100vh;
       min-height: 100dvh;
       width: 100%;
     }
@@ -429,6 +431,7 @@
       margin-left: var(--sidebar-w);
       display: flex;
       flex-direction: column;
+      min-height: 100vh;
       min-height: 100dvh;
     }
 
@@ -1595,6 +1598,7 @@
       color: #F3F7F4;
       display: none;
       flex-direction: column;
+      height: 100vh;
       height: 100dvh;
     }
 
@@ -1694,6 +1698,7 @@
       width: 100%;
       height: 100%;
       max-width: min(1160px, calc(100vw - 132px));
+      max-height: calc(100vh - 116px);
       max-height: calc(100dvh - 116px);
       margin: auto;
       display: flex;
@@ -2004,6 +2009,7 @@
 
       .lb-stage {
         max-width: calc(100vw - 24px);
+        max-height: calc(100vh - 148px);
         max-height: calc(100dvh - 148px);
       }
 
@@ -2015,8 +2021,13 @@
         display: flex;
       }
 
+      .lb-btn {
+        padding: 0 9px;
+        font-size: 11.5px;
+      }
+
       .lb-btn .lb-label {
-        display: none;
+        display: inline;
       }
     }
   </style>
@@ -2243,7 +2254,7 @@
       <button type="button" class="lb-nav-btn desktop-nav" id="lbPrevDesktop" aria-label="Trước">←</button>
       <div class="lb-stage" id="lbStage">
         <img id="lbImg" src="" alt="" />
-        <iframe id="lbIframe" src="" allow="autoplay; fullscreen" allowfullscreen style="display:none"></iframe>
+        <iframe id="lbIframe" src="" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen style="display:none"></iframe>
       </div>
       <button type="button" class="lb-nav-btn desktop-nav" id="lbNextDesktop" aria-label="Tiếp">→</button>
     </div>
@@ -3733,12 +3744,29 @@
         elMain.innerHTML = html;
       }
 
+      // Hydrate visible media tiles from IndexedDB cache on returning visits (0ms on Android/iOS)
+      function hydrateCachedThumbs() {
+        const imgs = elMain.querySelectorAll('.media-tile[data-item-id] > img');
+        imgs.forEach((img) => {
+          const tile = img.closest('.media-tile');
+          const id = tile && tile.dataset.itemId;
+          if (!id || img.src.startsWith('data:image/')) return;
+          getCachedThumbDataUrl(id).then((dataUrl) => {
+            if (!dataUrl || !img.isConnected) return;
+            img.onerror = () => applyTileFallbackUI(img, true);
+            img.src = dataUrl;
+            applyTileFallbackUI(img, false);
+          });
+        });
+      }
+
       // Main Render Dispatcher
       function renderMain() {
         renderHeaderControls();
 
         if (state.search.trim()) {
           renderSearchResults(state.search);
+          hydrateCachedThumbs();
           return;
         }
         state.searchMatchedItems = [];
@@ -3767,6 +3795,7 @@
             return;
           }
           elMain.innerHTML = renderMediaGridHtml(items);
+          hydrateCachedThumbs();
           return;
         }
 
@@ -3793,6 +3822,7 @@
           html += renderMediaGridHtml(items);
         }
         elMain.innerHTML = html;
+        if (items.length) hydrateCachedThumbs();
       }
 
       // Multi-select helpers
