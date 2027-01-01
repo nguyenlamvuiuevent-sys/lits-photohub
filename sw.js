@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lits-media-shell-v16';
+const CACHE_NAME = 'lits-media-shell-v17';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -33,10 +33,17 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  // Always bypass external APIs and Google Drive media
-  if (url.origin !== self.location.origin) return;
+  // Never intercept Google Apps Script, Google Drive, or any cross-origin scripts/requests
+  if (
+    url.origin !== self.location.origin ||
+    url.hostname.endsWith('google.com') ||
+    url.hostname.endsWith('googleusercontent.com') ||
+    req.destination === 'script'
+  ) {
+    return;
+  }
 
-  // Network-first strategy
+  // Network-first strategy for same-origin app shell
   event.respondWith(
     fetch(req)
       .then((res) => {
