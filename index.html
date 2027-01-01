@@ -2456,8 +2456,12 @@
       </div>
       <hr style="border:0;border-top:1px solid var(--border);margin:14px 0;" />
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="action-pill primary" id="reloadThumbsBtn">Tải lại ảnh</button>
         <button type="button" class="action-pill" id="clearCacheBtn">Xóa bộ nhớ đệm (Cache)</button>
         <button type="button" class="action-pill" id="resetLinksBtn">Khôi phục link mặc định</button>
+      </div>
+      <div id="thumbProxyStatusBox" style="margin-top:12px;padding:9px 11px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border);font-size:12px;color:var(--text-muted);word-break:break-word;overflow-wrap:anywhere;">
+        Trạng thái Proxy Ảnh (<code>?mode=thumb</code>): Chưa kiểm tra
       </div>
       <p style="font-size:12px;color:var(--text-muted);margin-top:14px;margin-bottom:0;">
         Kho Hình Ảnh LITS · Cache prefix <code>lits_v8</code> · Hỗ trợ PWA offline shell.
@@ -3511,12 +3515,36 @@
       const MAX_THUMB_LS_ENTRIES = 45;
       const MAX_THUMB_MEM_CACHE = 400;
       const MAX_THUMB_CONCURRENCY = 4;
-      const PROXY_FAIL_COOLDOWN_MS = 60000;
+      const PROXY_FAIL_COOLDOWN_MS = 30000;
       const thumbDataUrlCache = new Map();
-      const failedProxyThumbs = new Map(); // id -> cooldown expiry timestamp (60s)
+      const failedProxyThumbs = new Map(); // id -> cooldown expiry timestamp (30s)
       const inFlightThumbPromises = new Map();
+      let lastThumbProxyStatus = null;
+
+      function pruneStaleProxyMisses() {
+        const now = Date.now();
+        for (const [k, until] of failedProxyThumbs.entries()) {
+          if (now >= until) failedProxyThumbs.delete(k);
+        }
+      }
+
+      function updateThumbProxyStatusUI() {
+        const box = $('thumbProxyStatusBox');
+        if (!box) return;
+        if (!lastThumbProxyStatus) {
+          box.innerHTML = 'Trạng thái Proxy Ảnh (<code>?mode=thumb</code>): Chưa kiểm tra';
+          return;
+        }
+        const { ok, error, sampleId } = lastThumbProxyStatus;
+        if (ok) {
+          box.innerHTML = `Trạng thái Proxy Ảnh (<code>?mode=thumb</code>): <strong style="color:#1E5B2D">ok: true</strong> (ID: <code>${escapeHtml(sampleId || '')}</code>)`;
+        } else {
+          box.innerHTML = `Trạng thái Proxy Ảnh (<code>?mode=thumb</code>): <strong style="color:var(--lits-red)">ok: false</strong> — ${escapeHtml(error || 'Không có dataUrl')} (có thể Code.gs chưa triển khai bản mới có mode=thumb)`;
+        }
+      }
 
       function isProxyOnCooldown(id) {
+        pruneStaleProxyMisses();
         const until = failedProxyThumbs.get(id);
         if (!until) return false;
         if (Date.now() >= until) {
@@ -3664,12 +3692,17 @@
 
               if (data && data.ok && data.dataUrl && String(data.dataUrl).startsWith('data:image/')) {
                 failedProxyThumbs.delete(id);
+                lastThumbProxyStatus = { ok: true, error: '', sampleId: id, ts: Date.now() };
+                updateThumbProxyStatusUI();
                 await saveCachedThumbDataUrl(id, data.dataUrl);
                 resolve(data.dataUrl);
                 return;
               }
 
-              console.warn('[LITS thumb] Proxy returned no dataUrl for', id, data && data.error ? data.error : data);
+              const errDetail = (data && data.error) ? String(data.error) : (data ? 'Thiếu dataUrl trong phản hồi' : 'Không nhận được phản hồi từ ?mode=thumb');
+              lastThumbProxyStatus = { ok: false, error: errDetail, sampleId: id, ts: Date.now() };
+              updateThumbProxyStatusUI();
+              console.warn('[LITS thumb] Proxy failed:', { id, ok: false, error: errDetail });
               failedProxyThumbs.set(id, Date.now() + PROXY_FAIL_COOLDOWN_MS);
               resolve(null);
             });
@@ -3698,8 +3731,18 @@
         }
       }
 
-      function tryLh3OrFallback(img, id) {
+      function tryLh3OrFallback(img, id, directThumbUrl) {
         if (!img || !img.isConnected) return;
+        // Try direct Drive item.thumb first if not yet attempted (so mobile still shows covers if Code.gs lacks ?mode=thumb)
+        if (!img.dataset.retriedDirect && directThumbUrl && img.src !== directThumbUrl) {
+          img.dataset.retriedDirect = '1';
+          img.onerror = () => tryLh3OrFallback(img, id, '');
+          img.onload = () => {
+            if (img.naturalWidth > 0) applyTileFallbackUI(img, false);
+          };
+          img.src = directThumbUrl;
+          return;
+        }
         if (!img.dataset.retriedLh3 && id) {
           img.dataset.retriedLh3 = '1';
           img.onerror = () => {
@@ -3716,47 +3759,52 @@
         applyTileFallbackUI(img, true);
       }
 
-      // Robust 5-step thumbnail error handler:
-      // (a) cached dataUrl -> (b) direct item.thumb (photos) -> (c) ?mode=thumb proxy -> (d) lh3 fallback -> (e) LITS mint card
+      // Robust thumbnail error handler:
+      // Clear stale >30s proxy misses -> call ?mode=thumb -> fallback direct thumb -> lh3 -> LITS mint card
       window.handleTileImgError = function handleTileImgError(img, id, isVideo) {
         if (!img || !id) return;
+        pruneStaleProxyMisses();
         applyTileFallbackUI(img, true);
+        const tile = img.closest('.media-tile');
+        const directUrl = (tile && tile.dataset.directThumb) || '';
 
         if (!img.dataset.retriedProxy && !isProxyOnCooldown(id)) {
           img.dataset.retriedProxy = '1';
           fetchThumbViaProxy(id).then((dataUrl) => {
             if (!img.isConnected) return;
             if (dataUrl) {
-              img.onerror = () => tryLh3OrFallback(img, id);
+              img.onerror = () => tryLh3OrFallback(img, id, directUrl);
               img.src = dataUrl;
               applyTileFallbackUI(img, false);
             } else {
-              tryLh3OrFallback(img, id);
+              tryLh3OrFallback(img, id, directUrl);
             }
           });
           return;
         }
 
-        tryLh3OrFallback(img, id);
+        tryLh3OrFallback(img, id, directUrl);
       };
 
-      // Visible-first IntersectionObserver for proxied video thumbnails (concurrency = 4)
+      // Visible-first IntersectionObserver for proxied thumbnails (concurrency = 4)
       const thumbObserver = new IntersectionObserver((entries) => {
         entries.forEach((entry) => {
           if (!entry.isIntersecting) return;
           const tile = entry.target;
           thumbObserver.unobserve(tile);
           const id = tile.dataset.itemId;
+          const directUrl = tile.dataset.directThumb || '';
           const img = tile.querySelector('img');
           if (!id || !img || (img.src && img.src.startsWith('data:image/'))) return;
+          pruneStaleProxyMisses();
           fetchThumbViaProxy(id).then((dataUrl) => {
             if (!img.isConnected) return;
             if (dataUrl) {
-              img.onerror = () => tryLh3OrFallback(img, id);
+              img.onerror = () => tryLh3OrFallback(img, id, directUrl);
               img.src = dataUrl;
               applyTileFallbackUI(img, false);
             } else {
-              tryLh3OrFallback(img, id);
+              tryLh3OrFallback(img, id, directUrl);
             }
           });
         });
@@ -3774,11 +3822,12 @@
             const fav = isFav(it.id);
             const safeId = escapeHtml(it.id);
             const safeName = escapeHtml(it.name || (vid ? 'Video LITS' : 'Hình ảnh LITS'));
+            const directThumb = getThumbUrl(it);
             const cachedDataUrl = thumbDataUrlCache.get(it.id);
             const deferToProxy = !cachedDataUrl && (vid || useMobileProxy);
-            const initialSrc = cachedDataUrl || (deferToProxy ? '' : getThumbUrl(it));
+            const initialSrc = cachedDataUrl || (deferToProxy ? '' : directThumb);
             return `
-              <div class="media-tile ${selected ? 'selected' : ''} ${fav ? 'is-fav' : ''} ${deferToProxy ? 'has-fallback' : ''}" data-item-idx="${idx}" data-item-id="${safeId}" ${deferToProxy ? 'data-proxy-thumb="1"' : ''}>
+              <div class="media-tile ${selected ? 'selected' : ''} ${fav ? 'is-fav' : ''} ${deferToProxy ? 'has-fallback' : ''}" data-item-idx="${idx}" data-item-id="${safeId}" data-direct-thumb="${escapeHtml(directThumb)}" ${deferToProxy ? 'data-proxy-thumb="1"' : ''}>
                 <img ${initialSrc ? `src="${escapeHtml(initialSrc)}"` : ''} alt="${safeName}" loading="lazy" decoding="async" referrerpolicy="no-referrer" style="${deferToProxy ? 'display:none' : ''}" onerror="handleTileImgError(this, '${safeId}', ${vid ? 'true' : 'false'})" />
                 <div class="tile-fallback" aria-hidden="true" style="${deferToProxy ? 'display:flex' : ''}">
                   <div class="tile-fallback-circle ${vid ? 'is-video' : ''}">
@@ -4240,6 +4289,7 @@
       // Settings Modal
       function openSettingsModal() {
         $('apiUrlInput').value = state.apiUrl;
+        updateThumbProxyStatusUI();
         $('settingsModalBackdrop').classList.add('open');
       }
 
@@ -4568,6 +4618,15 @@
         state.apiUrl = DEFAULT_API_URL;
         $('apiUrlInput').value = DEFAULT_API_URL;
         showToast('Đã khôi phục API mặc định');
+      });
+
+      $('reloadThumbsBtn').addEventListener('click', () => {
+        failedProxyThumbs.clear();
+        lastThumbProxyStatus = null;
+        updateThumbProxyStatusUI();
+        closeSettingsModal();
+        showToast('Đang tải lại ảnh & kiểm tra Proxy...');
+        renderMain();
       });
 
       $('clearCacheBtn').addEventListener('click', () => {
