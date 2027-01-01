@@ -1906,7 +1906,9 @@
       const THEME_KEY = 'lits_gallery_theme_v1';
       const DENSITY_KEY = 'lits_gallery_density_v1';
       const FETCH_TIMEOUT_MS = 60000;
+      const JSONP_TIMEOUT_MS = 15000;
       const VISIBILITY_THROTTLE_MS = 45000;
+      let jsonpSeq = 0;
 
       const DEFAULT_LINKS = [
         {
@@ -1966,6 +1968,7 @@
         favorites: loadFavorites(),
         links: loadLinks(),
         lastVisibilitySync: 0,
+        lastApiUrl: '',
         lbOpen: false,
         lbList: [],
         lbIndex: 0
@@ -2216,20 +2219,84 @@
         }
       }
 
-      // API Fetch with 60s timeout
+      // JSONP Fallback (15s timeout, full cleanup)
+      function jsonpFetch(urlStr, timeoutMs = JSONP_TIMEOUT_MS) {
+        return new Promise((resolve, reject) => {
+          const cbName = `__litsJsonpCb_${Date.now()}_${++jsonpSeq}`;
+          const url = new URL(urlStr);
+          url.searchParams.set('callback', cbName);
+          const script = document.createElement('script');
+          script.async = true;
+          let settled = false;
+
+          const cleanup = () => {
+            clearTimeout(timer);
+            if (script.parentNode) script.parentNode.removeChild(script);
+            try { delete window[cbName]; } catch { window[cbName] = undefined; }
+          };
+
+          const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(new Error('JSONP timeout (15s)'));
+          }, timeoutMs);
+
+          window[cbName] = (data) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            if (data && data.ok === false) {
+              reject(new Error(data.error || 'API trả về lỗi'));
+            } else {
+              resolve(data);
+            }
+          };
+
+          script.onerror = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(new Error('Không thể tải phản hồi JSONP từ Drive API'));
+          };
+
+          script.src = url.toString();
+          (document.head || document.documentElement).appendChild(script);
+        });
+      }
+
+      // API Fetch with 60s timeout + automatic JSONP fallback
       async function apiFetch(params) {
         const url = new URL(state.apiUrl);
         Object.entries(params).forEach(([k, v]) => {
           if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
         });
+        const fullUrl = url.toString();
+        state.lastApiUrl = fullUrl;
+
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
         try {
-          const res = await fetch(url.toString(), { signal: ctrl.signal, redirect: 'follow' });
+          const res = await fetch(fullUrl, { signal: ctrl.signal, redirect: 'follow' });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const data = await res.json();
           if (data && data.ok === false) throw new Error(data.error || 'API trả về lỗi');
           return data;
+        } catch (fetchErr) {
+          clearTimeout(timer);
+          if (fetchErr && fetchErr.name === 'AbortError') {
+            fetchErr.apiUrl = fullUrl;
+            throw fetchErr;
+          }
+          try {
+            return await jsonpFetch(fullUrl, JSONP_TIMEOUT_MS);
+          } catch (jsonpErr) {
+            const combined = new Error(
+              `${fetchErr && fetchErr.message ? fetchErr.message : 'Failed to fetch'} · ${jsonpErr && jsonpErr.message ? jsonpErr.message : 'JSONP failed'}`
+            );
+            combined.apiUrl = fullUrl;
+            throw combined;
+          }
         } finally {
           clearTimeout(timer);
         }
@@ -2311,7 +2378,12 @@
           if (state.view === 'albums') renderMain();
           if (!silent) setStatus('Đã đồng bộ', false);
         } catch (err) {
-          if (!silent) setStatus('Không thể tải Album (đang dùng bản đệm)', false);
+          if (!silent) {
+            setStatus(state.albums.length ? 'Đang dùng bản đệm Album (ngoại tuyến)' : 'Lỗi kết nối Drive API', false);
+          }
+          if (!state.albums.length && state.view === 'albums') {
+            renderErrorState(err.message, err.apiUrl || state.lastApiUrl);
+          }
         }
       }
 
@@ -2380,9 +2452,15 @@
           if (state.view === 'library') renderMain();
           setStatus('Đã đồng bộ', false);
         } catch (err) {
-          setStatus(err.name === 'AbortError' ? 'Hết thời gian chờ (60s)' : 'Lỗi kết nối Drive API', false);
-          if (!append && !state.folders.length && !state.items.length && state.view === 'library') {
-            renderErrorState(err.message);
+          const hasData = state.folders.length > 0 || state.items.length > 0;
+          setStatus(
+            hasData
+              ? 'Đang dùng bản đệm (ngoại tuyến)'
+              : (err.name === 'AbortError' ? 'Hết thời gian chờ (60s)' : 'Lỗi kết nối Drive API'),
+            false
+          );
+          if (!append && !hasData && state.view === 'library') {
+            renderErrorState(err.message, err.apiUrl || state.lastApiUrl);
           }
         } finally {
           state.loading = false;
@@ -2683,13 +2761,23 @@
         elMain.innerHTML = `<div class="skeleton-grid">${Array(12).fill('<div class="skeleton-box"></div>').join('')}</div>`;
       }
 
-      function renderErrorState(msg) {
+      function renderErrorState(msg, apiUrl) {
         renderHeaderControls();
+        const testUrl = apiUrl || state.lastApiUrl || `${state.apiUrl}?mode=folder&folderId=${encodeURIComponent(ROOT_FOLDER_ID)}`;
         elMain.innerHTML = `
           <div class="empty-state">
-            <h3>Không thể tải dữ liệu</h3>
-            <p>${escapeHtml(msg || 'Vui lòng kiểm tra kết nối mạng hoặc cài đặt API URL.')}</p>
-            <button type="button" class="action-pill primary" style="margin-top:10px" onclick="forceRefreshCurrent()">Thử lại</button>
+            <h3>Lỗi kết nối Drive API</h3>
+            <p style="margin:6px 0 10px">${escapeHtml(msg || 'Không thể kết nối tới Google Apps Script.')}</p>
+            <div style="margin:10px auto 14px;padding:10px 12px;max-width:680px;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;font-size:12px;text-align:left;word-break:break-all;overflow-wrap:anywhere;">
+              <div style="font-weight:700;color:var(--text);margin-bottom:4px;">API URL đang gọi:</div>
+              <code>${escapeHtml(testUrl)}</code>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;">
+              <a class="lits-pill" href="${escapeHtml(testUrl)}" target="_blank" rel="noopener">
+                <span>Mở thử API</span><span class="arrow">↗</span>
+              </a>
+              <button type="button" class="action-pill primary" onclick="forceRefreshCurrent()">Thử lại</button>
+            </div>
           </div>
         `;
       }
