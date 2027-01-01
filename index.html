@@ -2188,6 +2188,36 @@
       let lbLoadToken = 0;
       const inFlightRequests = new Map();
       const decodedImageCache = new Set();
+      const foldersById = new Map();
+      const itemsById = new Map();
+
+      function indexFolders(list) {
+        if (!Array.isArray(list)) return;
+        list.forEach((f) => {
+          if (!f || !f.id) return;
+          const prev = foldersById.get(f.id);
+          foldersById.set(f.id, {
+            ...prev,
+            ...f,
+            cover: f.cover || (prev && prev.cover) || ''
+          });
+        });
+      }
+
+      function indexItems(list) {
+        if (!Array.isArray(list)) return;
+        list.forEach((it) => {
+          if (!it || !it.id) return;
+          const prev = itemsById.get(it.id);
+          itemsById.set(it.id, { ...prev, ...it });
+        });
+      }
+
+      function normalizeFoldersWithCovers(list) {
+        if (!Array.isArray(list)) return [];
+        indexFolders(list);
+        return list.map((f) => foldersById.get(f.id) || f);
+      }
 
       function rememberDecodedImage(url) {
         if (!url) return;
@@ -2288,6 +2318,8 @@
         loading: false,
         loadingMore: false,
         search: '',
+        preSearchScrollY: 0,
+        searchMatchedItems: [],
         mediaFilter: 'all', // 'all' | 'photo' | 'video'
         density: localStorage.getItem(DENSITY_KEY) || 'medium',
         selectMode: false,
@@ -2710,17 +2742,17 @@
 
         const cached = readCache('albums');
         if (cached && Array.isArray(cached.data) && cached.data.length > 0 && !forceRefresh && !state.albums.length) {
-          state.albums = cached.data;
+          state.albums = normalizeFoldersWithCovers(cached.data);
           renderSidebarAlbums();
           updateBadges();
-          if (state.view === 'albums' && !isOverlayOpen()) renderMain();
+          if (state.view === 'albums' && !isOverlayOpen() && !state.search.trim()) renderMain();
         }
 
         const task = (async () => {
           try {
             if (!silent) setStatus('Đang đồng bộ danh sách Album...', true);
             const data = await apiFetch({ mode: 'albums', refresh: forceRefresh ? 1 : undefined });
-            const albums = Array.isArray(data.albums) ? data.albums : [];
+            const albums = normalizeFoldersWithCovers(Array.isArray(data.albums) ? data.albums : []);
             const changed = !sameListIds(state.albums, albums);
             if (albums.length > 0) {
               state.albums = albums;
@@ -2730,7 +2762,7 @@
             }
             renderSidebarAlbums();
             updateBadges();
-            if (state.view === 'albums' && !isOverlayOpen() && (changed || !silent)) {
+            if (state.view === 'albums' && !isOverlayOpen() && !state.search.trim() && (changed || !silent)) {
               renderMain();
             }
             if (!silent) setStatus('Đã đồng bộ', false);
@@ -2768,12 +2800,13 @@
           if (!silent && isActiveFolder) {
             state.nextToken = null;
             if (cached && cached.data && ((cached.data.folders && cached.data.folders.length) || (cached.data.items && cached.data.items.length))) {
-              state.folders = cached.data.folders || [];
+              state.folders = normalizeFoldersWithCovers(cached.data.folders || []);
               state.items = cached.data.items || [];
+              indexItems(state.items);
               state.total = cached.data.total || state.items.length;
               state.nextToken = cached.data.nextToken || null;
               renderedFromCache = true;
-              renderMain();
+              if (!state.search.trim()) renderMain();
             } else {
               state.folders = [];
               state.items = [];
@@ -2801,8 +2834,9 @@
             if (!append && forceRefresh) params.refresh = 1;
 
             const data = await apiFetch(params);
-            const folders = Array.isArray(data.folders) ? data.folders : [];
+            const folders = normalizeFoldersWithCovers(Array.isArray(data.folders) ? data.folders : []);
             const items = Array.isArray(data.items) ? data.items : [];
+            indexItems(items);
             const nextToken = data.nextToken || null;
             const total = typeof data.total === 'number' ? data.total : items.length;
 
@@ -2828,8 +2862,12 @@
               });
               state.nextToken = nextToken;
               state.total = Math.max(total, state.items.length);
-              if (state.view === 'library' && !isOverlayOpen() && added > 0) renderMain();
+              if (state.view === 'library' && !isOverlayOpen() && !state.search.trim() && added > 0) renderMain();
             } else {
+              // Never overwrite non-empty folders/items with empty arrays during silent sync or active search
+              if ((silent || state.search.trim()) && folders.length === 0 && items.length === 0 && (state.folders.length > 0 || state.items.length > 0)) {
+                return;
+              }
               const unchanged =
                 sameListIds(state.folders, folders) &&
                 sameListIds(state.items, items) &&
@@ -2846,7 +2884,7 @@
               state.total = total;
               state.nextToken = nextToken;
 
-              if (state.view === 'library' && (!silent || !unchanged)) {
+              if (state.view === 'library' && !state.search.trim() && (!silent || !unchanged)) {
                 const prevScrollY = silent ? window.scrollY : null;
                 renderMain();
                 if (prevScrollY !== null) window.scrollTo({ top: prevScrollY, behavior: 'instant' });
@@ -2993,6 +3031,20 @@
 
       // Render Breadcrumbs & Toolbar
       function renderHeaderControls() {
+        const searchQ = state.search.trim();
+        if (searchQ) {
+          elBreadcrumbs.innerHTML = `<span class="crumb-btn current">Tìm kiếm: “${escapeHtml(searchQ)}”</span>`;
+          elToolbar.innerHTML = `
+            <div class="chip-group" role="group" aria-label="Lọc loại tệp">
+              <button type="button" class="chip-btn ${state.mediaFilter === 'all' ? 'active' : ''}" data-filter="all">Tất cả</button>
+              <button type="button" class="chip-btn ${state.mediaFilter === 'photo' ? 'active' : ''}" data-filter="photo">Ảnh</button>
+              <button type="button" class="chip-btn ${state.mediaFilter === 'video' ? 'active' : ''}" data-filter="video">Video</button>
+            </div>
+            <button type="button" class="action-pill" onclick="exitSearchMode()">Thoát tìm kiếm</button>
+          `;
+          return;
+        }
+
         // Breadcrumbs
         if (state.view === 'library') {
           elBreadcrumbs.innerHTML = state.folderStack.map((f, idx) => {
@@ -3202,9 +3254,107 @@
         `;
       }
 
+      function exitSearchMode(restoreScroll = true) {
+        elSearchInput.value = '';
+        state.search = '';
+        state.searchMatchedItems = [];
+        elSearchClear.classList.remove('visible');
+        renderMain();
+        if (restoreScroll) {
+          window.scrollTo({ top: state.preSearchScrollY || 0, behavior: 'instant' });
+        }
+      }
+      window.exitSearchMode = exitSearchMode;
+
+      // Dedicated Isolated Search Renderer (never mutates folderStack or cached folder records)
+      function renderSearchResults(rawQuery) {
+        const q = rawQuery.trim().toLowerCase();
+
+        // Collect all known folders (current folder children + albums + indexed cache), preserving covers
+        const folderPool = new Map();
+        [...state.folders, ...state.albums, ...foldersById.values()].forEach((f) => {
+          if (!f || !f.id) return;
+          const prev = folderPool.get(f.id);
+          folderPool.set(f.id, { ...prev, ...f, cover: f.cover || (prev && prev.cover) || '' });
+        });
+        const matchedFolders = Array.from(folderPool.values()).filter((f) =>
+          String(f.name || '').toLowerCase().includes(q)
+        );
+
+        // Collect all known media items (current folder + favorites + indexed cache)
+        const itemPool = new Map();
+        [...state.items, ...state.favorites, ...itemsById.values()].forEach((it) => {
+          if (!it || !it.id) return;
+          if (!itemPool.has(it.id)) itemPool.set(it.id, it);
+        });
+        const matchedItems = Array.from(itemPool.values()).filter((it) => {
+          if (state.mediaFilter === 'photo' && isVideoItem(it)) return false;
+          if (state.mediaFilter === 'video' && !isVideoItem(it)) return false;
+          const name = String(it.name || '').toLowerCase();
+          const mime = String(it.mimeType || it.type || '').toLowerCase();
+          return name.includes(q) || mime.includes(q);
+        });
+        state.searchMatchedItems = matchedItems;
+
+        // Match links by title, tag, or url
+        const matchedLinks = state.links.filter((l) =>
+          String(l.title || '').toLowerCase().includes(q) ||
+          String(l.tag || '').toLowerCase().includes(q) ||
+          String(l.url || '').toLowerCase().includes(q)
+        );
+
+        if (!matchedFolders.length && !matchedItems.length && !matchedLinks.length) {
+          elMain.innerHTML = `
+            <div class="empty-state">
+              <h3>Không tìm thấy kết quả cho “${escapeHtml(rawQuery.trim())}”</h3>
+              <p>Thử từ khóa khác hoặc thoát tìm kiếm để quay lại thư mục đang xem.</p>
+              <button type="button" class="action-pill primary" style="margin-top:10px" onclick="exitSearchMode()">Quay lại</button>
+            </div>
+          `;
+          return;
+        }
+
+        let html = '';
+        if (matchedFolders.length) {
+          html += `<div class="section-title">Thư mục</div>`;
+          html += renderFolderCardsHtml(matchedFolders);
+        }
+        if (matchedItems.length) {
+          html += `<div class="section-title">Ảnh & Video</div>`;
+          html += renderMediaGridHtml(matchedItems);
+        }
+        if (matchedLinks.length) {
+          html += `<div class="section-title">Kho Link</div>`;
+          html += `<div class="links-grid">${matchedLinks.map((l) => `
+            <article class="link-card ${l.isDefault ? 'is-default' : ''}">
+              <div class="link-card-top">
+                <div class="link-card-title-wrap">
+                  <div class="link-icon-box"><svg><use href="${getIconSymbol(l.iconType)}"/></svg></div>
+                  <div style="min-width:0">
+                    <div class="link-title">${escapeHtml(l.title)}</div>
+                    <span class="link-tag">${escapeHtml(l.tag || 'LITS')}</span>
+                  </div>
+                </div>
+                <a class="lits-pill" href="${escapeHtml(l.url)}" target="_blank" rel="noopener noreferrer">
+                  <span>Mở</span><span class="arrow">↗</span>
+                </a>
+              </div>
+              <div class="link-url">${escapeHtml(l.url)}</div>
+            </article>
+          `).join('')}</div>`;
+        }
+        elMain.innerHTML = html;
+      }
+
       // Main Render Dispatcher
       function renderMain() {
         renderHeaderControls();
+
+        if (state.search.trim()) {
+          renderSearchResults(state.search);
+          return;
+        }
+        state.searchMatchedItems = [];
 
         if (state.view === 'links') {
           renderLinksView();
@@ -3281,8 +3431,13 @@
       }
 
       // Lightbox
+      function getActiveMediaSource() {
+        if (state.search.trim()) return state.searchMatchedItems;
+        return state.view === 'favorites' ? getFilteredItems(state.favorites) : getFilteredItems(state.items);
+      }
+
       function openLightbox(index) {
-        const source = state.view === 'favorites' ? getFilteredItems(state.favorites) : getFilteredItems(state.items);
+        const source = getActiveMediaSource();
         if (!source.length) return;
         state.lbList = source;
         state.lbIndex = Math.max(0, Math.min(index, source.length - 1));
@@ -3476,7 +3631,14 @@
         // Folder card open
         const folderCard = e.target.closest('.folder-card');
         if (folderCard) {
+          const fromSearch = Boolean(state.search.trim());
           const resetStack = state.view === 'albums';
+          if (fromSearch) {
+            elSearchInput.value = '';
+            state.search = '';
+            state.searchMatchedItems = [];
+            elSearchClear.classList.remove('visible');
+          }
           openFolder(folderCard.dataset.folderId, folderCard.dataset.folderName, { resetStack });
           return;
         }
@@ -3492,8 +3654,8 @@
         const tileFav = e.target.closest('[data-tile-fav]');
         if (tileFav) {
           e.stopPropagation();
-          const source = state.view === 'favorites' ? state.favorites : state.items;
-          const item = source.find((x) => x.id === tileFav.dataset.tileFav);
+          const source = getActiveMediaSource();
+          const item = source.find((x) => x.id === tileFav.dataset.tileFav) || itemsById.get(tileFav.dataset.tileFav);
           if (item) {
             toggleFavorite(item);
             renderMain();
@@ -3504,8 +3666,8 @@
         const tileDl = e.target.closest('[data-tile-dl]');
         if (tileDl) {
           e.stopPropagation();
-          const source = state.view === 'favorites' ? state.favorites : state.items;
-          const item = source.find((x) => x.id === tileDl.dataset.tileDl);
+          const source = getActiveMediaSource();
+          const item = source.find((x) => x.id === tileDl.dataset.tileDl) || itemsById.get(tileDl.dataset.tileDl);
           if (item) {
             triggerDownload(item);
             showToast(`Đang tải ${item.name || 'tệp'}`);
@@ -3570,18 +3732,23 @@
         }
       });
 
-      // Search
+      // Search (isolated from folderStack & cached records; restores exact view + scroll on clear)
       elSearchInput.addEventListener('input', () => {
+        const wasSearching = Boolean(state.search.trim());
         state.search = elSearchInput.value;
+        const isSearching = Boolean(state.search.trim());
         elSearchClear.classList.toggle('visible', state.search.length > 0);
+        if (!wasSearching && isSearching) {
+          state.preSearchScrollY = window.scrollY;
+        }
         renderMain();
+        if (wasSearching && !isSearching) {
+          window.scrollTo({ top: state.preSearchScrollY || 0, behavior: 'instant' });
+        }
       });
 
       elSearchClear.addEventListener('click', () => {
-        elSearchInput.value = '';
-        state.search = '';
-        elSearchClear.classList.remove('visible');
-        renderMain();
+        exitSearchMode(true);
         elSearchInput.focus();
       });
 
