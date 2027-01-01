@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lits-media-shell-v23';
+const CACHE_NAME = 'lits-media-shell-v24';
 const SHELL_ASSETS = [
   '/',
   '/index.html',

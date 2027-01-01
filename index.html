@@ -3650,20 +3650,28 @@
 
           return new Promise((resolve) => {
             thumbQueue.push(async () => {
+              const thumbApiUrl = buildMinimalApiUrl({ mode: 'thumb', id, sz: 'w400' });
+              let data = null;
+              // Prefer JSONP first for ?mode=thumb (avoids mobile Safari CORS/cookie latency), with fetch fallback
               try {
-                const data = await apiFetch({ mode: 'thumb', id, sz: 'w400' });
-                if (data && data.ok && data.dataUrl && String(data.dataUrl).startsWith('data:image/')) {
-                  failedProxyThumbs.delete(id);
-                  await saveCachedThumbDataUrl(id, data.dataUrl);
-                  resolve(data.dataUrl);
-                  return;
-                }
-                failedProxyThumbs.set(id, Date.now() + PROXY_FAIL_COOLDOWN_MS);
-                resolve(null);
+                data = await jsonpFetch(thumbApiUrl, JSONP_TIMEOUT_MS);
               } catch {
-                failedProxyThumbs.set(id, Date.now() + PROXY_FAIL_COOLDOWN_MS);
-                resolve(null);
+                try {
+                  const res = await fetch(thumbApiUrl, { mode: 'cors', redirect: 'follow', credentials: 'omit' });
+                  if (res.ok) data = parseJsonOrJsonpText(await res.text());
+                } catch {}
               }
+
+              if (data && data.ok && data.dataUrl && String(data.dataUrl).startsWith('data:image/')) {
+                failedProxyThumbs.delete(id);
+                await saveCachedThumbDataUrl(id, data.dataUrl);
+                resolve(data.dataUrl);
+                return;
+              }
+
+              console.warn('[LITS thumb] Proxy returned no dataUrl for', id, data && data.error ? data.error : data);
+              failedProxyThumbs.set(id, Date.now() + PROXY_FAIL_COOLDOWN_MS);
+              resolve(null);
             });
             pumpThumbQueue();
           });
@@ -3754,8 +3762,11 @@
         });
       }, { rootMargin: '240px 0px' });
 
-      // Render Media Grid HTML (videos always resolve via Apps Script ?mode=thumb proxy; photos use direct <img> + proxy fallback)
+      // Render Media Grid HTML
+      // On mobile/touch/iOS Safari, force Apps Script base64 proxy (?mode=thumb) for all uncached tiles (photos + MOV/MP4)
+      // On desktop, photos use direct item.thumb with automatic proxy fallback; videos always use proxy.
       function renderMediaGridHtml(items) {
+        const useMobileProxy = isMobileDevice() || ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
         return `<div class="media-grid ${state.selectMode ? 'select-mode' : ''}" data-density="${escapeHtml(state.density)}">
           ${items.map((it, idx) => {
             const vid = isVideoItem(it);
@@ -3764,12 +3775,12 @@
             const safeId = escapeHtml(it.id);
             const safeName = escapeHtml(it.name || (vid ? 'Video LITS' : 'Hình ảnh LITS'));
             const cachedDataUrl = thumbDataUrlCache.get(it.id);
-            const deferVideoToProxy = vid && !cachedDataUrl;
-            const initialSrc = cachedDataUrl || (deferVideoToProxy ? '' : getThumbUrl(it));
+            const deferToProxy = !cachedDataUrl && (vid || useMobileProxy);
+            const initialSrc = cachedDataUrl || (deferToProxy ? '' : getThumbUrl(it));
             return `
-              <div class="media-tile ${selected ? 'selected' : ''} ${fav ? 'is-fav' : ''} ${deferVideoToProxy ? 'has-fallback' : ''}" data-item-idx="${idx}" data-item-id="${safeId}" ${deferVideoToProxy ? 'data-proxy-video="1"' : ''}>
-                <img ${initialSrc ? `src="${escapeHtml(initialSrc)}"` : ''} alt="${safeName}" loading="lazy" decoding="async" referrerpolicy="no-referrer" style="${deferVideoToProxy ? 'display:none' : ''}" onerror="handleTileImgError(this, '${safeId}', ${vid ? 'true' : 'false'})" />
-                <div class="tile-fallback" aria-hidden="true" style="${deferVideoToProxy ? 'display:flex' : ''}">
+              <div class="media-tile ${selected ? 'selected' : ''} ${fav ? 'is-fav' : ''} ${deferToProxy ? 'has-fallback' : ''}" data-item-idx="${idx}" data-item-id="${safeId}" ${deferToProxy ? 'data-proxy-thumb="1"' : ''}>
+                <img ${initialSrc ? `src="${escapeHtml(initialSrc)}"` : ''} alt="${safeName}" loading="lazy" decoding="async" referrerpolicy="no-referrer" style="${deferToProxy ? 'display:none' : ''}" onerror="handleTileImgError(this, '${safeId}', ${vid ? 'true' : 'false'})" />
+                <div class="tile-fallback" aria-hidden="true" style="${deferToProxy ? 'display:flex' : ''}">
                   <div class="tile-fallback-circle ${vid ? 'is-video' : ''}">
                     <svg><use href="${vid ? '#ico-play' : '#ico-image'}"/></svg>
                   </div>
@@ -3961,14 +3972,14 @@
         elMain.innerHTML = html;
       }
 
-      // Hydrate visible media tiles from IndexedDB + observe video tiles for visible-first proxy fetching
+      // Hydrate visible media tiles from IndexedDB + observe deferred tiles for visible-first proxy fetching
       function hydrateCachedThumbs() {
         const tiles = elMain.querySelectorAll('.media-tile[data-item-id]');
         tiles.forEach((tile) => {
           const id = tile.dataset.itemId;
           const img = tile.querySelector('img');
           if (!id || !img) return;
-          if (tile.dataset.proxyVideo === '1') {
+          if (tile.dataset.proxyThumb === '1') {
             thumbObserver.observe(tile);
           }
           if (img.src && img.src.startsWith('data:image/')) return;
