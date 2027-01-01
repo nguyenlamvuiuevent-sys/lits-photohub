@@ -2832,11 +2832,13 @@
         });
       }
 
-      // Build minimal clean URL (mode + folderId + optional token only)
+      // Build minimal clean URL (mode + folderId/id/sz + optional token only)
       function buildMinimalApiUrl(params) {
         const url = new URL(state.apiUrl);
         if (params.mode) url.searchParams.set('mode', String(params.mode));
         if (params.folderId) url.searchParams.set('folderId', String(params.folderId));
+        if (params.id) url.searchParams.set('id', String(params.id));
+        if (params.sz) url.searchParams.set('sz', String(params.sz));
         if (params.token) url.searchParams.set('token', String(params.token));
         return url.toString();
       }
@@ -3366,22 +3368,164 @@
         </div>`;
       }
 
-      // Robust thumbnail error handler: retry lh3 once, then show soft LITS mint placeholder
-      window.handleTileImgError = function handleTileImgError(img, id) {
-        if (!img) return;
-        if (!img.dataset.retried && id) {
-          img.dataset.retried = '1';
+      // In-memory + IndexedDB cache for Apps Script proxied thumbnails (?mode=thumb)
+      const THUMB_IDB_NAME = 'lits_thumb_cache_v1';
+      const THUMB_IDB_STORE = 'thumbs';
+      const MAX_THUMB_MEM_CACHE = 400;
+      const MAX_THUMB_CONCURRENCY = 4;
+      const thumbDataUrlCache = new Map();
+      const failedProxyThumbs = new Set();
+      const inFlightThumbPromises = new Map();
+      const thumbQueue = [];
+      let activeThumbWorkers = 0;
+      let thumbDbPromise = null;
+
+      function openThumbDb() {
+        if (thumbDbPromise) return thumbDbPromise;
+        if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+        thumbDbPromise = new Promise((resolve) => {
+          try {
+            const req = indexedDB.open(THUMB_IDB_NAME, 1);
+            req.onupgradeneeded = () => {
+              const db = req.result;
+              if (!db.objectStoreNames.contains(THUMB_IDB_STORE)) {
+                db.createObjectStore(THUMB_IDB_STORE, { keyPath: 'id' });
+              }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => resolve(null);
+          } catch {
+            resolve(null);
+          }
+        });
+        return thumbDbPromise;
+      }
+
+      function setMemThumb(id, dataUrl) {
+        if (!id || !dataUrl) return;
+        if (thumbDataUrlCache.has(id)) thumbDataUrlCache.delete(id);
+        thumbDataUrlCache.set(id, dataUrl);
+        if (thumbDataUrlCache.size > MAX_THUMB_MEM_CACHE) {
+          const oldest = thumbDataUrlCache.keys().next().value;
+          if (oldest) thumbDataUrlCache.delete(oldest);
+        }
+      }
+
+      async function getCachedThumbDataUrl(id) {
+        if (thumbDataUrlCache.has(id)) return thumbDataUrlCache.get(id);
+        const db = await openThumbDb();
+        if (!db) return null;
+        return new Promise((resolve) => {
+          try {
+            const tx = db.transaction(THUMB_IDB_STORE, 'readonly');
+            const req = tx.objectStore(THUMB_IDB_STORE).get(id);
+            req.onsuccess = () => {
+              const val = req.result && req.result.dataUrl ? req.result.dataUrl : null;
+              if (val) setMemThumb(id, val);
+              resolve(val);
+            };
+            req.onerror = () => resolve(null);
+          } catch {
+            resolve(null);
+          }
+        });
+      }
+
+      async function saveCachedThumbDataUrl(id, dataUrl) {
+        setMemThumb(id, dataUrl);
+        const db = await openThumbDb();
+        if (!db) return;
+        try {
+          const tx = db.transaction(THUMB_IDB_STORE, 'readwrite');
+          tx.objectStore(THUMB_IDB_STORE).put({ id, dataUrl, ts: Date.now() });
+        } catch {}
+      }
+
+      function pumpThumbQueue() {
+        while (activeThumbWorkers < MAX_THUMB_CONCURRENCY && thumbQueue.length > 0) {
+          const job = thumbQueue.shift();
+          activeThumbWorkers++;
+          job().finally(() => {
+            activeThumbWorkers--;
+            pumpThumbQueue();
+          });
+        }
+      }
+
+      function fetchThumbViaProxy(id) {
+        if (!id || failedProxyThumbs.has(id)) return Promise.resolve(null);
+        if (thumbDataUrlCache.has(id)) return Promise.resolve(thumbDataUrlCache.get(id));
+        if (inFlightThumbPromises.has(id)) return inFlightThumbPromises.get(id);
+
+        const promise = (async () => {
+          const cached = await getCachedThumbDataUrl(id);
+          if (cached) return cached;
+
+          return new Promise((resolve) => {
+            thumbQueue.push(async () => {
+              try {
+                const data = await apiFetch({ mode: 'thumb', id, sz: 'w400' });
+                if (data && data.ok && data.dataUrl && String(data.dataUrl).startsWith('data:image/')) {
+                  await saveCachedThumbDataUrl(id, data.dataUrl);
+                  resolve(data.dataUrl);
+                  return;
+                }
+                failedProxyThumbs.add(id);
+                resolve(null);
+              } catch {
+                failedProxyThumbs.add(id);
+                resolve(null);
+              }
+            });
+            pumpThumbQueue();
+          });
+        })().finally(() => {
+          inFlightThumbPromises.delete(id);
+        });
+
+        inFlightThumbPromises.set(id, promise);
+        return promise;
+      }
+
+      function applyTileFallbackUI(img, showFallback) {
+        const tile = img && img.closest('.media-tile');
+        if (!tile) return;
+        const fb = tile.querySelector('.tile-fallback');
+        if (showFallback) {
+          img.style.display = 'none';
+          tile.classList.add('has-fallback');
+          if (fb) fb.style.display = 'flex';
+        } else {
+          img.style.display = 'block';
+          tile.classList.remove('has-fallback');
+          if (fb) fb.style.display = 'none';
+        }
+      }
+
+      // Robust thumbnail error handler: retry lh3 once (for photos), then resolve real thumbnail via Apps Script ?mode=thumb proxy
+      window.handleTileImgError = function handleTileImgError(img, id, isVideo) {
+        if (!img || !id) return;
+        // For photos, try lh3 once before calling Apps Script proxy
+        if (!isVideo && !img.dataset.retriedLh3) {
+          img.dataset.retriedLh3 = '1';
           img.src = `https://lh3.googleusercontent.com/d/${encodeURIComponent(id)}=w400`;
           return;
         }
-        img.onerror = null;
-        img.style.display = 'none';
-        const tile = img.closest('.media-tile');
-        if (tile) {
-          tile.classList.add('has-fallback');
-          const fb = tile.querySelector('.tile-fallback');
-          if (fb) fb.style.display = 'flex';
+        // Show clean soft mint placeholder immediately while proxy resolves
+        applyTileFallbackUI(img, true);
+
+        if (img.dataset.retriedProxy || failedProxyThumbs.has(id)) {
+          img.onerror = null;
+          return;
         }
+        img.dataset.retriedProxy = '1';
+
+        fetchThumbViaProxy(id).then((dataUrl) => {
+          if (!dataUrl || !img.isConnected) return;
+          img.onerror = () => applyTileFallbackUI(img, true);
+          img.src = dataUrl;
+          applyTileFallbackUI(img, false);
+        });
       };
 
       // Render Media Grid HTML
@@ -3393,9 +3537,10 @@
             const fav = isFav(it.id);
             const safeId = escapeHtml(it.id);
             const safeName = escapeHtml(it.name || (vid ? 'Video LITS' : 'Hình ảnh LITS'));
+            const initialSrc = thumbDataUrlCache.get(it.id) || getThumbUrl(it);
             return `
               <div class="media-tile ${selected ? 'selected' : ''} ${fav ? 'is-fav' : ''}" data-item-idx="${idx}" data-item-id="${safeId}">
-                <img src="${escapeHtml(getThumbUrl(it))}" alt="${safeName}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="handleTileImgError(this, '${safeId}')" />
+                <img src="${escapeHtml(initialSrc)}" alt="${safeName}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="handleTileImgError(this, '${safeId}', ${vid ? 'true' : 'false'})" />
                 <div class="tile-fallback" aria-hidden="true">
                   <div class="tile-fallback-circle ${vid ? 'is-video' : ''}">
                     <svg><use href="${vid ? '#ico-play' : '#ico-image'}"/></svg>
