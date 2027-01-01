@@ -799,15 +799,40 @@
       }
     }
 
-    /* Status / Sync Bar */
+    /* Status / Sync Bar (hidden when idle to keep canvas airy) */
     .status-line {
-      display: flex;
+      display: none;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      font-size: 12.5px;
+      font-size: 12px;
       color: var(--text-muted);
-      margin-bottom: 12px;
+      margin-bottom: 10px;
+    }
+
+    .status-line.visible {
+      display: flex;
+    }
+
+    .app-footer {
+      font-size: 11px;
+      opacity: 0.35;
+      text-align: center;
+      padding: 16px 0 24px;
+      letter-spacing: 0.02em;
+      user-select: none;
+      pointer-events: none;
+    }
+
+    .sidebar-footer-credit {
+      margin-top: auto;
+      padding: 14px 4px 2px;
+      font-size: 11px;
+      opacity: 0.35;
+      text-align: center;
+      letter-spacing: 0.02em;
+      user-select: none;
+      pointer-events: none;
     }
 
     .sync-dot {
@@ -1094,51 +1119,53 @@
 
     .tile-video-badge {
       position: absolute;
-      bottom: 4px;
-      left: 4px;
+      bottom: 5px;
+      left: 5px;
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      padding: 2px 7px;
+      padding: 2px 6px;
       border-radius: 6px;
-      background: rgba(15, 23, 18, 0.84);
-      border: 1px solid var(--lits-red-border);
+      background: rgba(17, 24, 20, 0.36);
+      border: 1px solid rgba(255, 255, 255, 0.16);
       color: #FFFFFF;
-      font-size: 11px;
+      font-size: 10px;
       font-weight: 700;
+      opacity: 0.38;
       pointer-events: none;
+      transition: opacity 0.15s ease, background 0.15s ease;
     }
 
     .tile-video-badge::before {
       content: '';
-      width: 6px;
-      height: 6px;
+      width: 5px;
+      height: 5px;
       border-radius: 9999px;
       background: var(--lits-red);
-      flex: 0 0 6px;
+      flex: 0 0 5px;
     }
 
     .tile-select-badge {
       position: absolute;
-      top: 6px;
-      left: 6px;
+      top: 5px;
+      left: 5px;
       width: 24px;
       height: 24px;
       border-radius: 50%;
-      background: rgba(15, 23, 18, 0.55);
-      border: 1.5px solid rgba(255, 255, 255, 0.85);
+      background: rgba(17, 24, 20, 0.28);
+      border: 1.5px solid rgba(255, 255, 255, 0.72);
       color: #FFFFFF;
       display: grid;
       place-items: center;
-      font-size: 12px;
+      font-size: 11px;
       font-weight: 700;
-      opacity: 0;
-      transition: opacity 0.14s ease, background 0.14s ease;
+      opacity: 0.16;
+      transition: opacity 0.15s ease, background 0.15s ease;
     }
 
     .select-mode .tile-select-badge,
     .media-tile.selected .tile-select-badge {
-      opacity: 1;
+      opacity: 0.92;
     }
 
     .media-tile.selected .tile-select-badge {
@@ -1148,38 +1175,53 @@
 
     .tile-quick-actions {
       position: absolute;
-      top: 6px;
-      right: 6px;
+      top: 5px;
+      right: 5px;
       display: flex;
       gap: 4px;
-      opacity: 0;
-      transition: opacity 0.14s ease;
+      opacity: 0.16;
+      transition: opacity 0.15s ease;
     }
 
     @media (hover: hover) {
       .media-tile:hover .tile-quick-actions,
-      .media-tile:hover .tile-select-badge {
-        opacity: 1;
+      .media-tile:hover .tile-select-badge,
+      .media-tile:focus-within .tile-quick-actions,
+      .media-tile:focus-within .tile-select-badge {
+        opacity: 0.92;
+      }
+      .media-tile:hover .tile-video-badge,
+      .media-tile:focus-within .tile-video-badge {
+        opacity: 0.88;
+        background: rgba(17, 24, 20, 0.72);
       }
     }
 
+    .media-tile.is-fav .tile-quick-actions {
+      opacity: 0.92;
+    }
+
     .media-tile.is-fav .tile-fav-btn {
-      opacity: 1;
-      background: rgba(20, 83, 45, 0.9);
+      background: rgba(20, 83, 45, 0.88);
       color: #86EFAC;
     }
 
     .tile-btn {
-      width: 28px;
-      height: 28px;
+      width: 24px;
+      height: 24px;
       border-radius: 50%;
-      background: rgba(15, 23, 18, 0.72);
+      background: rgba(17, 24, 20, 0.28);
       border: 1.5px solid transparent;
       color: #FFFFFF;
       display: grid;
       place-items: center;
-      font-size: 13px;
-      transition: border-color 0.15s ease, background 0.15s ease;
+      font-size: 12px;
+      transition: border-color 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+    }
+
+    .tile-btn svg {
+      width: 12px;
+      height: 12px;
     }
 
     @media (hover: hover) {
@@ -1714,13 +1756,22 @@
         gap: 8px;
       }
 
-      .tile-quick-actions {
-        opacity: 1;
+      .tile-quick-actions,
+      .tile-select-badge {
+        opacity: 0;
+      }
+
+      .select-mode .tile-select-badge,
+      .media-tile.selected .tile-select-badge,
+      .media-tile.is-fav .tile-quick-actions,
+      .media-tile:focus-within .tile-quick-actions,
+      .media-tile:focus-within .tile-select-badge {
+        opacity: 0.92;
       }
 
       .tile-btn {
-        width: 26px;
-        height: 26px;
+        width: 24px;
+        height: 24px;
       }
 
       .bottom-nav {
@@ -1911,7 +1962,7 @@
       </div>
       <div class="sidebar-albums" id="sidebarAlbums"></div>
 
-      <div class="sidebar-links-box" id="sidebarQuickLinks"></div>
+      <div class="sidebar-footer-credit">created by Lam Vu</div>
     </aside>
 
     <!-- Main Area -->
@@ -1961,12 +2012,13 @@
         </div>
 
         <div class="status-line" id="statusLine">
-          <span id="statusText"><span class="sync-dot"></span>Sẵn sàng</span>
+          <span id="statusText"></span>
           <span id="countSummary"></span>
         </div>
 
         <div id="mainContent"></div>
         <div id="scrollSentinel"></div>
+        <footer class="app-footer">created by Lam Vu</footer>
       </main>
     </div>
   </div>
@@ -2254,10 +2306,10 @@
       const elMain = $('mainContent');
       const elBreadcrumbs = $('breadcrumbs');
       const elToolbar = $('toolbarStrip');
+      const elStatusLine = $('statusLine');
       const elStatusText = $('statusText');
       const elCountSummary = $('countSummary');
       const elSidebarAlbums = $('sidebarAlbums');
-      const elSidebarQuickLinks = $('sidebarQuickLinks');
       const elQuickStrip = $('quickAccessStrip');
       const elSearchInput = $('searchInput');
       const elSearchClear = $('searchClearBtn');
@@ -2334,10 +2386,14 @@
       }
 
       function setStatus(text, isLoading = false) {
-        const isErr = !isLoading && /(lỗi|hết thời gian|không thể)/i.test(String(text || ''));
-        const dotCls = isLoading ? 'loading' : (isErr ? 'error' : '');
-        const label = isErr ? `<span class="status-error-text">${escapeHtml(text)}</span>` : escapeHtml(text);
-        elStatusText.innerHTML = `<span class="sync-dot ${dotCls}"></span>${label}`;
+        const isErr = !isLoading && /(lỗi|hết thời gian|không thể|bản đệm)/i.test(String(text || ''));
+        const show = Boolean(isLoading || isErr);
+        if (elStatusLine) elStatusLine.classList.toggle('visible', show);
+        if (show) {
+          const dotCls = isLoading ? 'loading' : (isErr ? 'error' : '');
+          const label = isErr ? `<span class="status-error-text">${escapeHtml(text)}</span>` : escapeHtml(text);
+          elStatusText.innerHTML = `<span class="sync-dot ${dotCls}"></span>${label}`;
+        }
         elRefreshBtn.classList.toggle('spinning', isLoading);
       }
 
@@ -2872,7 +2928,7 @@
         $('linkCountBadge').textContent = state.links.length;
       }
 
-      // Render Quick Links (Top Strip + Sidebar)
+      // Render Quick Links (Single clean top strip — full list in Kho Link)
       function renderQuickLinks() {
         const pinned = state.links.filter((l) => l.pinned || l.isDefault);
         const pillHtml = pinned.map((l) => `
@@ -2890,16 +2946,6 @@
             <span>+ Thêm link</span>
           </button>
         `;
-
-        elSidebarQuickLinks.innerHTML = pinned.slice(0, 4).map((l) => `
-          <a class="lits-pill" href="${escapeHtml(l.url)}" target="_blank" rel="noopener noreferrer">
-            <span class="lits-pill-left">
-              <svg><use href="${getIconSymbol(l.iconType)}"/></svg>
-              <span>${escapeHtml(l.title)}</span>
-            </span>
-            <span class="arrow">↗</span>
-          </a>
-        `).join('');
       }
 
       function renderSidebarAlbums() {
@@ -3178,11 +3224,11 @@
 
         let html = '';
         if (folders.length) {
-          html += `<div class="section-title">Thư mục (${folders.length})</div>`;
+          html += `<div class="section-title">Thư mục</div>`;
           html += renderFolderCardsHtml(folders);
         }
         if (items.length) {
-          if (folders.length) html += `<div class="section-title">Ảnh & Video (${items.length})</div>`;
+          if (folders.length) html += `<div class="section-title">Ảnh & Video</div>`;
           html += renderMediaGridHtml(items);
         }
         elMain.innerHTML = html;
