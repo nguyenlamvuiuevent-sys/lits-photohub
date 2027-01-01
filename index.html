@@ -2180,7 +2180,7 @@
       const THEME_KEY = 'lits_gallery_theme_v1';
       const DENSITY_KEY = 'lits_gallery_density_v1';
       const FETCH_TIMEOUT_MS = 60000;
-      const JSONP_TIMEOUT_MS = 15000;
+      const JSONP_TIMEOUT_MS = 25000;
       const VISIBILITY_THROTTLE_MS = 45000;
       const MAX_DECODED_IMAGE_CACHE = 80;
       let jsonpSeq = 0;
@@ -2553,10 +2553,11 @@
         }
       }
 
-      // JSONP Fallback (15s timeout, full cleanup)
+      // JSONP Fallback (25s timeout, onload + onerror diagnostics, collision-free callback)
       function jsonpFetch(urlStr, timeoutMs = JSONP_TIMEOUT_MS) {
         return new Promise((resolve, reject) => {
-          const cbName = `__litsJsonpCb_${Date.now()}_${++jsonpSeq}`;
+          const rand = Math.random().toString(36).slice(2, 7);
+          const cbName = `__litsJsonpCb_${Date.now()}_${++jsonpSeq}_${rand}`;
           const url = new URL(urlStr);
           url.searchParams.set('callback', cbName);
           const script = document.createElement('script');
@@ -2565,6 +2566,8 @@
 
           const cleanup = () => {
             clearTimeout(timer);
+            script.onload = null;
+            script.onerror = null;
             if (script.parentNode) script.parentNode.removeChild(script);
             try { delete window[cbName]; } catch { window[cbName] = undefined; }
           };
@@ -2573,7 +2576,7 @@
             if (settled) return;
             settled = true;
             cleanup();
-            reject(new Error('JSONP timeout (15s)'));
+            reject(new Error(`Hết thời gian chờ JSONP (${Math.round(timeoutMs / 1000)}s)`));
           }, timeoutMs);
 
           window[cbName] = (data) => {
@@ -2587,11 +2590,21 @@
             }
           };
 
-          script.onerror = () => {
+          script.onload = () => {
+            setTimeout(() => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              reject(new Error('Script JSONP đã tải nhưng không trả dữ liệu callback (Apps Script có thể trả HTML/lỗi)'));
+            }, 0);
+          };
+
+          script.onerror = (ev) => {
             if (settled) return;
             settled = true;
             cleanup();
-            reject(new Error('Không thể tải phản hồi JSONP từ Drive API'));
+            const detail = ev && ev.message ? `: ${ev.message}` : '';
+            reject(new Error(`Lỗi tải script JSONP từ Google Apps Script${detail}`));
           };
 
           script.src = url.toString();
@@ -2706,7 +2719,7 @@
         const task = (async () => {
           try {
             if (!silent) setStatus('Đang đồng bộ danh sách Album...', true);
-            const data = await apiFetch({ mode: 'albums', refresh: forceRefresh || silent ? 1 : undefined });
+            const data = await apiFetch({ mode: 'albums', refresh: forceRefresh ? 1 : undefined });
             const albums = Array.isArray(data.albums) ? data.albums : [];
             const changed = !sameListIds(state.albums, albums);
             if (albums.length > 0) {
@@ -2785,7 +2798,7 @@
           try {
             const params = { mode: 'folder', folderId };
             if (append && state.nextToken) params.token = state.nextToken;
-            if (!append && (forceRefresh || silent || renderedFromCache)) params.refresh = 1;
+            if (!append && forceRefresh) params.refresh = 1;
 
             const data = await apiFetch(params);
             const folders = Array.isArray(data.folders) ? data.folders : [];
@@ -2844,6 +2857,17 @@
           } catch (err) {
             if (currentFolder().id !== folderId || (!append && reqId !== activeFolderReqId)) {
               return;
+            }
+            // Fallback to cached folder data if available
+            if (!append && !state.folders.length && !state.items.length) {
+              const fallbackCached = readCache(cacheSuffix);
+              if (fallbackCached && fallbackCached.data && ((fallbackCached.data.folders && fallbackCached.data.folders.length) || (fallbackCached.data.items && fallbackCached.data.items.length))) {
+                state.folders = fallbackCached.data.folders || [];
+                state.items = fallbackCached.data.items || [];
+                state.total = fallbackCached.data.total || state.items.length;
+                state.nextToken = fallbackCached.data.nextToken || null;
+                if (state.view === 'library' && !isOverlayOpen()) renderMain();
+              }
             }
             const hasData = state.folders.length > 0 || state.items.length > 0;
             if (!silent) {
