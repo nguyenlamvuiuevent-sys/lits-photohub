@@ -3511,9 +3511,20 @@
       const MAX_THUMB_LS_ENTRIES = 45;
       const MAX_THUMB_MEM_CACHE = 400;
       const MAX_THUMB_CONCURRENCY = 4;
+      const PROXY_FAIL_COOLDOWN_MS = 60000;
       const thumbDataUrlCache = new Map();
-      const failedProxyThumbs = new Set();
+      const failedProxyThumbs = new Map(); // id -> cooldown expiry timestamp (60s)
       const inFlightThumbPromises = new Map();
+
+      function isProxyOnCooldown(id) {
+        const until = failedProxyThumbs.get(id);
+        if (!until) return false;
+        if (Date.now() >= until) {
+          failedProxyThumbs.delete(id);
+          return false;
+        }
+        return true;
+      }
       const thumbQueue = [];
       let activeThumbWorkers = 0;
       let thumbDbPromise = null;
@@ -3629,7 +3640,7 @@
       }
 
       function fetchThumbViaProxy(id) {
-        if (!id || failedProxyThumbs.has(id)) return Promise.resolve(null);
+        if (!id || isProxyOnCooldown(id)) return Promise.resolve(null);
         if (thumbDataUrlCache.has(id)) return Promise.resolve(thumbDataUrlCache.get(id));
         if (inFlightThumbPromises.has(id)) return inFlightThumbPromises.get(id);
 
@@ -3642,14 +3653,15 @@
               try {
                 const data = await apiFetch({ mode: 'thumb', id, sz: 'w400' });
                 if (data && data.ok && data.dataUrl && String(data.dataUrl).startsWith('data:image/')) {
+                  failedProxyThumbs.delete(id);
                   await saveCachedThumbDataUrl(id, data.dataUrl);
                   resolve(data.dataUrl);
                   return;
                 }
-                failedProxyThumbs.add(id);
+                failedProxyThumbs.set(id, Date.now() + PROXY_FAIL_COOLDOWN_MS);
                 resolve(null);
               } catch {
-                failedProxyThumbs.add(id);
+                failedProxyThumbs.set(id, Date.now() + PROXY_FAIL_COOLDOWN_MS);
                 resolve(null);
               }
             });
@@ -3678,30 +3690,46 @@
         }
       }
 
-      // Robust thumbnail error handler: retry lh3 once (for photos), then resolve real thumbnail via Apps Script ?mode=thumb proxy
-      window.handleTileImgError = function handleTileImgError(img, id, isVideo) {
-        if (!img || !id) return;
-        // For photos, try lh3 once before calling Apps Script proxy
-        if (!isVideo && !img.dataset.retriedLh3) {
+      function tryLh3OrFallback(img, id) {
+        if (!img || !img.isConnected) return;
+        if (!img.dataset.retriedLh3 && id) {
           img.dataset.retriedLh3 = '1';
+          img.onerror = () => {
+            img.onerror = null;
+            applyTileFallbackUI(img, true);
+          };
+          img.onload = () => {
+            if (img.naturalWidth > 0) applyTileFallbackUI(img, false);
+          };
           img.src = `https://lh3.googleusercontent.com/d/${encodeURIComponent(id)}=w400`;
           return;
         }
-        // Show clean soft mint placeholder immediately while proxy resolves
+        img.onerror = null;
+        applyTileFallbackUI(img, true);
+      }
+
+      // Robust 5-step thumbnail error handler:
+      // (a) cached dataUrl -> (b) direct item.thumb (photos) -> (c) ?mode=thumb proxy -> (d) lh3 fallback -> (e) LITS mint card
+      window.handleTileImgError = function handleTileImgError(img, id, isVideo) {
+        if (!img || !id) return;
         applyTileFallbackUI(img, true);
 
-        if (img.dataset.retriedProxy || failedProxyThumbs.has(id)) {
-          img.onerror = null;
+        if (!img.dataset.retriedProxy && !isProxyOnCooldown(id)) {
+          img.dataset.retriedProxy = '1';
+          fetchThumbViaProxy(id).then((dataUrl) => {
+            if (!img.isConnected) return;
+            if (dataUrl) {
+              img.onerror = () => tryLh3OrFallback(img, id);
+              img.src = dataUrl;
+              applyTileFallbackUI(img, false);
+            } else {
+              tryLh3OrFallback(img, id);
+            }
+          });
           return;
         }
-        img.dataset.retriedProxy = '1';
 
-        fetchThumbViaProxy(id).then((dataUrl) => {
-          if (!dataUrl || !img.isConnected) return;
-          img.onerror = () => applyTileFallbackUI(img, true);
-          img.src = dataUrl;
-          applyTileFallbackUI(img, false);
-        });
+        tryLh3OrFallback(img, id);
       };
 
       // Visible-first IntersectionObserver for proxied video thumbnails (concurrency = 4)
@@ -3714,10 +3742,14 @@
           const img = tile.querySelector('img');
           if (!id || !img || (img.src && img.src.startsWith('data:image/'))) return;
           fetchThumbViaProxy(id).then((dataUrl) => {
-            if (!dataUrl || !img.isConnected) return;
-            img.onerror = () => applyTileFallbackUI(img, true);
-            img.src = dataUrl;
-            applyTileFallbackUI(img, false);
+            if (!img.isConnected) return;
+            if (dataUrl) {
+              img.onerror = () => tryLh3OrFallback(img, id);
+              img.src = dataUrl;
+              applyTileFallbackUI(img, false);
+            } else {
+              tryLh3OrFallback(img, id);
+            }
           });
         });
       }, { rootMargin: '240px 0px' });
