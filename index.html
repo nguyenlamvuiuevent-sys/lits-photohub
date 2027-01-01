@@ -1735,6 +1735,108 @@
       background: #000000;
     }
 
+    .lb-video-card {
+      width: 100%;
+      max-width: 440px;
+      background: #17221B;
+      border: 1px solid #28382D;
+      border-radius: 18px;
+      overflow: hidden;
+      display: none;
+      flex-direction: column;
+      box-shadow: 0 18px 44px rgba(0, 0, 0, 0.48);
+    }
+
+    .lb-video-poster-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      background: linear-gradient(180deg, #1E3124 0%, #132017 100%);
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+    }
+
+    .lb-video-poster-wrap img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      border-radius: 0;
+      cursor: default;
+    }
+
+    .lb-video-play-emblem {
+      position: relative;
+      z-index: 2;
+      width: 56px;
+      height: 56px;
+      border-radius: 9999px;
+      background: rgba(236, 245, 228, 0.92);
+      color: #1E5B2D;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+
+    .lb-video-play-emblem::after {
+      content: '';
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      width: 9px;
+      height: 9px;
+      border-radius: 9999px;
+      background: var(--lits-red);
+      box-shadow: 0 0 0 2px #ECF5E4;
+    }
+
+    .lb-video-card-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      text-align: center;
+    }
+
+    .lb-video-card-name {
+      font-weight: 700;
+      font-size: 14px;
+      color: #F3F7F4;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+
+    .lb-video-card-hint {
+      font-size: 12px;
+      color: #9DB2A4;
+      margin-top: -6px;
+    }
+
+    .lb-video-card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+    }
+
+    .lb-video-card-actions .lb-btn {
+      flex: 1 1 130px;
+      justify-content: center;
+      height: 40px;
+      font-size: 13px;
+    }
+
+    .lb-video-embed-btn {
+      align-self: center;
+      font-size: 12px;
+      color: #9DB2A4;
+      padding: 4px 10px;
+      border-radius: var(--radius-pill);
+      border: 1px dashed rgba(255, 255, 255, 0.22);
+    }
+
     .lb-mobile-bar {
       display: none;
       align-items: center;
@@ -2255,6 +2357,29 @@
       <div class="lb-stage" id="lbStage">
         <img id="lbImg" src="" alt="" />
         <iframe id="lbIframe" src="" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen style="display:none"></iframe>
+        <div class="lb-video-card" id="lbVideoCard">
+          <div class="lb-video-poster-wrap">
+            <img id="lbVideoPoster" src="" alt="" style="display:none" />
+            <div class="lb-video-play-emblem">
+              <svg width="24" height="24"><use href="#ico-play"/></svg>
+            </div>
+          </div>
+          <div class="lb-video-card-body">
+            <div class="lb-video-card-name" id="lbVideoCardName"></div>
+            <div class="lb-video-card-hint">Mở bằng ứng dụng Drive hoặc tải xuống để phát mượt trên điện thoại</div>
+            <div class="lb-video-card-actions">
+              <a class="lb-btn primary" id="lbVideoOpenDrive" href="#" target="_blank" rel="noopener noreferrer">
+                <svg width="15" height="15"><use href="#ico-external"/></svg>
+                <span>Mở trên Drive</span>
+              </a>
+              <button type="button" class="lb-btn" id="lbVideoDownloadBtn">
+                <svg width="15" height="15"><use href="#ico-download"/></svg>
+                <span>Tải video</span>
+              </button>
+            </div>
+            <button type="button" class="lb-video-embed-btn" id="lbVideoTryEmbedBtn">Thử phát nhúng</button>
+          </div>
+        </div>
       </div>
       <button type="button" class="lb-nav-btn desktop-nav" id="lbNextDesktop" aria-label="Tiếp">→</button>
     </div>
@@ -3379,9 +3504,11 @@
         </div>`;
       }
 
-      // In-memory + IndexedDB cache for Apps Script proxied thumbnails (?mode=thumb)
+      // In-memory + localStorage LRU + IndexedDB cache for Apps Script proxied thumbnails (?mode=thumb)
       const THUMB_IDB_NAME = 'lits_thumb_cache_v1';
       const THUMB_IDB_STORE = 'thumbs';
+      const THUMB_LS_KEY = 'lits_thumb_lru_v1';
+      const MAX_THUMB_LS_ENTRIES = 45;
       const MAX_THUMB_MEM_CACHE = 400;
       const MAX_THUMB_CONCURRENCY = 4;
       const thumbDataUrlCache = new Map();
@@ -3390,6 +3517,43 @@
       const thumbQueue = [];
       let activeThumbWorkers = 0;
       let thumbDbPromise = null;
+
+      // Hydrate memory cache synchronously from localStorage LRU on boot (0ms on iOS & Android)
+      (function loadThumbLruFromStorage() {
+        try {
+          const parsed = JSON.parse(localStorage.getItem(THUMB_LS_KEY) || '[]');
+          if (Array.isArray(parsed)) {
+            parsed.forEach((entry) => {
+              if (entry && entry.id && entry.dataUrl && String(entry.dataUrl).startsWith('data:image/')) {
+                thumbDataUrlCache.set(entry.id, entry.dataUrl);
+              }
+            });
+          }
+        } catch {}
+      })();
+
+      function persistThumbLruToStorage(id, dataUrl) {
+        if (!id || !dataUrl || dataUrl.length > 90000) return;
+        try {
+          let list = [];
+          try {
+            const parsed = JSON.parse(localStorage.getItem(THUMB_LS_KEY) || '[]');
+            if (Array.isArray(parsed)) list = parsed;
+          } catch {}
+          list = list.filter((e) => e && e.id !== id);
+          list.push({ id, dataUrl });
+          while (list.length > MAX_THUMB_LS_ENTRIES) list.shift();
+          while (list.length > 0) {
+            try {
+              localStorage.setItem(THUMB_LS_KEY, JSON.stringify(list));
+              break;
+            } catch {
+              // Evict oldest on quota exceeded
+              list.shift();
+            }
+          }
+        } catch {}
+      }
 
       function openThumbDb() {
         if (thumbDbPromise) return thumbDbPromise;
@@ -3444,6 +3608,7 @@
 
       async function saveCachedThumbDataUrl(id, dataUrl) {
         setMemThumb(id, dataUrl);
+        persistThumbLruToStorage(id, dataUrl);
         const db = await openThumbDb();
         if (!db) return;
         try {
@@ -3539,7 +3704,25 @@
         });
       };
 
-      // Render Media Grid HTML
+      // Visible-first IntersectionObserver for proxied video thumbnails (concurrency = 4)
+      const thumbObserver = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
+          const tile = entry.target;
+          thumbObserver.unobserve(tile);
+          const id = tile.dataset.itemId;
+          const img = tile.querySelector('img');
+          if (!id || !img || (img.src && img.src.startsWith('data:image/'))) return;
+          fetchThumbViaProxy(id).then((dataUrl) => {
+            if (!dataUrl || !img.isConnected) return;
+            img.onerror = () => applyTileFallbackUI(img, true);
+            img.src = dataUrl;
+            applyTileFallbackUI(img, false);
+          });
+        });
+      }, { rootMargin: '240px 0px' });
+
+      // Render Media Grid HTML (videos always resolve via Apps Script ?mode=thumb proxy; photos use direct <img> + proxy fallback)
       function renderMediaGridHtml(items) {
         return `<div class="media-grid ${state.selectMode ? 'select-mode' : ''}" data-density="${escapeHtml(state.density)}">
           ${items.map((it, idx) => {
@@ -3548,11 +3731,13 @@
             const fav = isFav(it.id);
             const safeId = escapeHtml(it.id);
             const safeName = escapeHtml(it.name || (vid ? 'Video LITS' : 'Hình ảnh LITS'));
-            const initialSrc = thumbDataUrlCache.get(it.id) || getThumbUrl(it);
+            const cachedDataUrl = thumbDataUrlCache.get(it.id);
+            const deferVideoToProxy = vid && !cachedDataUrl;
+            const initialSrc = cachedDataUrl || (deferVideoToProxy ? '' : getThumbUrl(it));
             return `
-              <div class="media-tile ${selected ? 'selected' : ''} ${fav ? 'is-fav' : ''}" data-item-idx="${idx}" data-item-id="${safeId}">
-                <img src="${escapeHtml(initialSrc)}" alt="${safeName}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="handleTileImgError(this, '${safeId}', ${vid ? 'true' : 'false'})" />
-                <div class="tile-fallback" aria-hidden="true">
+              <div class="media-tile ${selected ? 'selected' : ''} ${fav ? 'is-fav' : ''} ${deferVideoToProxy ? 'has-fallback' : ''}" data-item-idx="${idx}" data-item-id="${safeId}" ${deferVideoToProxy ? 'data-proxy-video="1"' : ''}>
+                <img ${initialSrc ? `src="${escapeHtml(initialSrc)}"` : ''} alt="${safeName}" loading="lazy" decoding="async" referrerpolicy="no-referrer" style="${deferVideoToProxy ? 'display:none' : ''}" onerror="handleTileImgError(this, '${safeId}', ${vid ? 'true' : 'false'})" />
+                <div class="tile-fallback" aria-hidden="true" style="${deferVideoToProxy ? 'display:flex' : ''}">
                   <div class="tile-fallback-circle ${vid ? 'is-video' : ''}">
                     <svg><use href="${vid ? '#ico-play' : '#ico-image'}"/></svg>
                   </div>
@@ -3744,13 +3929,17 @@
         elMain.innerHTML = html;
       }
 
-      // Hydrate visible media tiles from IndexedDB cache on returning visits (0ms on Android/iOS)
+      // Hydrate visible media tiles from IndexedDB + observe video tiles for visible-first proxy fetching
       function hydrateCachedThumbs() {
-        const imgs = elMain.querySelectorAll('.media-tile[data-item-id] > img');
-        imgs.forEach((img) => {
-          const tile = img.closest('.media-tile');
-          const id = tile && tile.dataset.itemId;
-          if (!id || img.src.startsWith('data:image/')) return;
+        const tiles = elMain.querySelectorAll('.media-tile[data-item-id]');
+        tiles.forEach((tile) => {
+          const id = tile.dataset.itemId;
+          const img = tile.querySelector('img');
+          if (!id || !img) return;
+          if (tile.dataset.proxyVideo === '1') {
+            thumbObserver.observe(tile);
+          }
+          if (img.src && img.src.startsWith('data:image/')) return;
           getCachedThumbDataUrl(id).then((dataUrl) => {
             if (!dataUrl || !img.isConnected) return;
             img.onerror = () => applyTileFallbackUI(img, true);
@@ -3869,6 +4058,8 @@
         elLightbox.classList.remove('open');
         elLbIframe.src = '';
         elLbIframe.style.display = 'none';
+        const vCard = $('lbVideoCard');
+        if (vCard) vCard.style.display = 'none';
         elLbImg.classList.remove('zoomed');
         document.body.style.overflow = '';
       }
@@ -3895,12 +4086,28 @@
         });
       }
 
+      function isMobileDevice() {
+        return window.matchMedia('(max-width: 1023px)').matches || /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
+      }
+
+      function showLightboxVideoIframe(item) {
+        const vCard = $('lbVideoCard');
+        if (vCard) vCard.style.display = 'none';
+        elLbImg.style.display = 'none';
+        elLbImg.src = '';
+        elLbIframe.style.display = 'block';
+        elLbIframe.src = `https://drive.google.com/file/d/${encodeURIComponent(item.id)}/preview`;
+      }
+
       function renderLightboxItem() {
         const item = state.lbList[state.lbIndex];
         if (!item) return;
         const token = ++lbLoadToken;
         const vid = isVideoItem(item);
         const counter = `${state.lbIndex + 1} / ${state.lbList.length}`;
+        const vCard = $('lbVideoCard');
+        const vPoster = $('lbVideoPoster');
+
         elLbTitle.textContent = item.name || 'LITS Media';
         elLbMeta.textContent = `${vid ? 'Video' : 'Hình ảnh'} · ${counter}`;
         elLbMobileCounter.textContent = counter;
@@ -3910,18 +4117,48 @@
         elLbImg.classList.remove('zoomed');
 
         if (vid) {
-          elLbImg.style.display = 'none';
-          elLbImg.src = '';
-          elLbIframe.style.display = 'block';
-          elLbIframe.src = `https://drive.google.com/file/d/${encodeURIComponent(item.id)}/preview`;
+          if (isMobileDevice()) {
+            // Avoid iOS Safari / mobile cookie redirect to support.google.com by showing poster card + Drive/Download + optional embed toggle
+            elLbImg.style.display = 'none';
+            elLbImg.src = '';
+            elLbIframe.src = '';
+            elLbIframe.style.display = 'none';
+            if (vCard) {
+              vCard.style.display = 'flex';
+              $('lbVideoCardName').textContent = item.name || 'Video LITS';
+              $('lbVideoOpenDrive').href = getDriveFileUrl(item);
+              $('lbVideoDownloadBtn').onclick = () => {
+                triggerDownload(item);
+                showToast(`Đang tải ${item.name || 'video'}`);
+              };
+              $('lbVideoTryEmbedBtn').onclick = () => showLightboxVideoIframe(item);
+              vPoster.style.display = 'none';
+              vPoster.src = '';
+              const cachedPoster = thumbDataUrlCache.get(item.id);
+              if (cachedPoster) {
+                vPoster.src = cachedPoster;
+                vPoster.style.display = 'block';
+              } else {
+                fetchThumbViaProxy(item.id).then((dataUrl) => {
+                  if (dataUrl && state.lbOpen && token === lbLoadToken && vCard.style.display === 'flex') {
+                    vPoster.src = dataUrl;
+                    vPoster.style.display = 'block';
+                  }
+                });
+              }
+            }
+          } else {
+            showLightboxVideoIframe(item);
+          }
         } else {
           elLbIframe.src = '';
           elLbIframe.style.display = 'none';
+          if (vCard) vCard.style.display = 'none';
           elLbImg.style.display = 'block';
           elLbImg.alt = item.name || '';
 
           const fullUrl = getFullUrl(item);
-          const thumbUrl = getThumbUrl(item);
+          const thumbUrl = thumbDataUrlCache.get(item.id) || getThumbUrl(item);
 
           if (decodedImageCache.has(fullUrl)) {
             elLbImg.src = fullUrl;
