@@ -1073,7 +1073,7 @@
       border: 2.5px solid transparent;
       cursor: pointer;
       content-visibility: auto;
-      contain-intrinsic-size: 160px;
+      contain-intrinsic-size: 180px;
       transition: border-color 0.14s ease, transform 0.14s ease;
     }
 
@@ -1519,8 +1519,12 @@
     .lb-stage {
       width: 100%;
       height: 100%;
-      display: grid;
-      place-items: center;
+      max-width: min(1160px, calc(100vw - 132px));
+      max-height: calc(100dvh - 116px);
+      margin: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
       overflow: hidden;
       position: relative;
     }
@@ -1528,9 +1532,11 @@
     .lb-stage img {
       max-width: 100%;
       max-height: 100%;
+      width: auto;
+      height: auto;
       object-fit: contain;
-      border-radius: 8px;
-      transition: transform 0.2s ease;
+      border-radius: 12px;
+      transition: transform 0.2s ease, opacity 0.16s ease;
       user-select: none;
       cursor: zoom-in;
     }
@@ -1784,6 +1790,11 @@
       .lb-stage-wrap {
         grid-template-columns: minmax(0, 1fr);
         padding: 6px 8px;
+      }
+
+      .lb-stage {
+        max-width: calc(100vw - 24px);
+        max-height: calc(100dvh - 148px);
       }
 
       .lb-nav-btn.desktop-nav {
@@ -2119,7 +2130,60 @@
       const FETCH_TIMEOUT_MS = 60000;
       const JSONP_TIMEOUT_MS = 15000;
       const VISIBILITY_THROTTLE_MS = 45000;
+      const MAX_DECODED_IMAGE_CACHE = 80;
       let jsonpSeq = 0;
+      let activeFolderReqId = 0;
+      let lbLoadToken = 0;
+      const inFlightRequests = new Map();
+      const decodedImageCache = new Set();
+
+      function rememberDecodedImage(url) {
+        if (!url) return;
+        if (decodedImageCache.has(url)) decodedImageCache.delete(url);
+        decodedImageCache.add(url);
+        if (decodedImageCache.size > MAX_DECODED_IMAGE_CACHE) {
+          const oldest = decodedImageCache.values().next().value;
+          if (oldest) decodedImageCache.delete(oldest);
+        }
+      }
+
+      function preloadAndDecodeImage(url) {
+        if (!url) return Promise.resolve(false);
+        if (decodedImageCache.has(url)) return Promise.resolve(true);
+        return new Promise((resolve) => {
+          const img = new Image();
+          img.decoding = 'async';
+          const done = (ok) => {
+            if (ok) rememberDecodedImage(url);
+            resolve(ok);
+          };
+          img.onload = () => {
+            if (typeof img.decode === 'function') {
+              img.decode().then(() => done(true)).catch(() => done(true));
+            } else {
+              done(true);
+            }
+          };
+          img.onerror = () => done(false);
+          img.src = url;
+        });
+      }
+
+      function isOverlayOpen() {
+        return Boolean(
+          state.lbOpen ||
+          $('linkModalBackdrop').classList.contains('open') ||
+          $('settingsModalBackdrop').classList.contains('open')
+        );
+      }
+
+      function sameListIds(a, b) {
+        if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) {
+          if (a[i].id !== b[i].id) return false;
+        }
+        return true;
+      }
 
       const DEFAULT_LINKS = [
         {
@@ -2234,7 +2298,7 @@
       }
 
       function getFullUrl(item) {
-        return item.full || item.fullUrl || `https://drive.google.com/thumbnail?id=${encodeURIComponent(item.id)}&sz=w2000`;
+        return item.full || item.fullUrl || `https://drive.google.com/thumbnail?id=${encodeURIComponent(item.id)}&sz=w1600`;
       }
 
       function getDownloadUrl(item) {
@@ -2568,118 +2632,187 @@
         showToast(`Đã gửi yêu cầu tải ${selected.length} tệp`);
       }
 
-      // Load Albums (?mode=albums)
+      // Load Albums (?mode=albums) with per-key in-flight deduplication
       async function loadAlbums({ silent = false, forceRefresh = false } = {}) {
+        const reqKey = 'albums';
+        if (inFlightRequests.has(reqKey)) {
+          return inFlightRequests.get(reqKey);
+        }
+
         const cached = readCache('albums');
-        if (cached && Array.isArray(cached.data) && cached.data.length > 0 && !forceRefresh) {
+        if (cached && Array.isArray(cached.data) && cached.data.length > 0 && !forceRefresh && !state.albums.length) {
           state.albums = cached.data;
           renderSidebarAlbums();
           updateBadges();
-          if (state.view === 'albums') renderMain();
+          if (state.view === 'albums' && !isOverlayOpen()) renderMain();
         }
-        try {
-          if (!silent) setStatus('Đang đồng bộ danh sách Album...', true);
-          const data = await apiFetch({ mode: 'albums', refresh: forceRefresh || silent ? 1 : undefined });
-          const albums = Array.isArray(data.albums) ? data.albums : [];
-          if (albums.length > 0) {
-            state.albums = albums;
-            writeCache('albums', albums);
-          } else if (!state.albums.length) {
-            state.albums = [];
+
+        const task = (async () => {
+          try {
+            if (!silent) setStatus('Đang đồng bộ danh sách Album...', true);
+            const data = await apiFetch({ mode: 'albums', refresh: forceRefresh || silent ? 1 : undefined });
+            const albums = Array.isArray(data.albums) ? data.albums : [];
+            const changed = !sameListIds(state.albums, albums);
+            if (albums.length > 0) {
+              state.albums = albums;
+              writeCache('albums', albums);
+            } else if (!state.albums.length) {
+              state.albums = [];
+            }
+            renderSidebarAlbums();
+            updateBadges();
+            if (state.view === 'albums' && !isOverlayOpen() && (changed || !silent)) {
+              renderMain();
+            }
+            if (!silent) setStatus('Đã đồng bộ', false);
+          } catch (err) {
+            if (!silent) {
+              setStatus(state.albums.length ? 'Đang dùng bản đệm Album (ngoại tuyến)' : 'Lỗi kết nối Drive API', false);
+            }
+            if (!state.albums.length && state.view === 'albums' && !isOverlayOpen()) {
+              renderErrorState(err.message, err.apiUrl || state.lastApiUrl);
+            }
+          } finally {
+            inFlightRequests.delete(reqKey);
           }
-          renderSidebarAlbums();
-          updateBadges();
-          if (state.view === 'albums') renderMain();
-          if (!silent) setStatus('Đã đồng bộ', false);
-        } catch (err) {
-          if (!silent) {
-            setStatus(state.albums.length ? 'Đang dùng bản đệm Album (ngoại tuyến)' : 'Lỗi kết nối Drive API', false);
-          }
-          if (!state.albums.length && state.view === 'albums') {
-            renderErrorState(err.message, err.apiUrl || state.lastApiUrl);
-          }
-        }
+        })();
+
+        inFlightRequests.set(reqKey, task);
+        return task;
       }
 
       // Load Folder (?mode=folder&folderId=ID&token=OFFSET)
+      // Never resets folderStack, active tab, scroll position, or lightbox during background sync.
       async function loadFolder(folderId, { silent = false, forceRefresh = false, append = false } = {}) {
+        const reqKey = append ? `folder:${folderId}:token:${state.nextToken || ''}` : `folder:${folderId}`;
+        if (inFlightRequests.has(reqKey)) {
+          return inFlightRequests.get(reqKey);
+        }
+
         const cacheSuffix = `folder_${folderId}`;
+        const reqId = append ? activeFolderReqId : ++activeFolderReqId;
         let renderedFromCache = false;
+
         if (!append) {
-          state.nextToken = null;
+          const isActiveFolder = state.view === 'library' && currentFolder().id === folderId;
           const cached = readCache(cacheSuffix);
-          if (cached && cached.data && ((cached.data.folders && cached.data.folders.length) || (cached.data.items && cached.data.items.length))) {
-            state.folders = cached.data.folders || [];
-            state.items = cached.data.items || [];
-            state.total = cached.data.total || state.items.length;
-            state.nextToken = cached.data.nextToken || null;
+          if (!silent && isActiveFolder) {
+            state.nextToken = null;
+            if (cached && cached.data && ((cached.data.folders && cached.data.folders.length) || (cached.data.items && cached.data.items.length))) {
+              state.folders = cached.data.folders || [];
+              state.items = cached.data.items || [];
+              state.total = cached.data.total || state.items.length;
+              state.nextToken = cached.data.nextToken || null;
+              renderedFromCache = true;
+              renderMain();
+            } else {
+              state.folders = [];
+              state.items = [];
+              state.total = 0;
+              renderSkeleton();
+            }
+          } else if (cached && cached.data && ((cached.data.folders && cached.data.folders.length) || (cached.data.items && cached.data.items.length))) {
             renderedFromCache = true;
-            renderMain();
-          } else if (!silent) {
-            state.folders = [];
-            state.items = [];
-            state.total = 0;
-            renderSkeleton();
           }
         }
 
         if (append) {
           if (state.loadingMore || !state.nextToken) return;
           state.loadingMore = true;
-        } else {
+        } else if (!silent) {
           state.loading = true;
         }
 
         if (!silent && !renderedFromCache) setStatus(append ? 'Đang tải thêm...' : 'Đang đồng bộ thư mục...', true);
 
-        try {
-          const params = { mode: 'folder', folderId };
-          if (append && state.nextToken) params.token = state.nextToken;
-          if (!append && (forceRefresh || silent || renderedFromCache)) params.refresh = 1;
+        const task = (async () => {
+          try {
+            const params = { mode: 'folder', folderId };
+            if (append && state.nextToken) params.token = state.nextToken;
+            if (!append && (forceRefresh || silent || renderedFromCache)) params.refresh = 1;
 
-          const data = await apiFetch(params);
-          const folders = Array.isArray(data.folders) ? data.folders : [];
-          const items = Array.isArray(data.items) ? data.items : [];
-          const nextToken = data.nextToken || null;
-          const total = typeof data.total === 'number' ? data.total : items.length;
+            const data = await apiFetch(params);
+            const folders = Array.isArray(data.folders) ? data.folders : [];
+            const items = Array.isArray(data.items) ? data.items : [];
+            const nextToken = data.nextToken || null;
+            const total = typeof data.total === 'number' ? data.total : items.length;
 
-          if (append) {
-            const seen = new Set(state.items.map((x) => x.id));
-            items.forEach((it) => {
-              if (!seen.has(it.id)) {
-                seen.add(it.id);
-                state.items.push(it);
-              }
-            });
-            state.nextToken = nextToken;
-            state.total = Math.max(total, state.items.length);
-          } else {
-            state.folders = folders;
-            state.items = items;
-            state.total = total;
-            state.nextToken = nextToken;
-            if (folders.length > 0 || items.length > 0) {
+            // Always persist non-empty folder results to cache
+            if (!append && (folders.length > 0 || items.length > 0)) {
               writeCache(cacheSuffix, { folders, items, total, nextToken });
             }
-          }
 
-          if (state.view === 'library') renderMain();
-          setStatus('Đã đồng bộ', false);
-        } catch (err) {
-          const hasData = state.folders.length > 0 || state.items.length > 0;
-          setStatus(
-            hasData
-              ? 'Đang dùng bản đệm (ngoại tuyến)'
-              : (err.name === 'AbortError' ? 'Hết thời gian chờ (60s)' : 'Lỗi kết nối Drive API'),
-            false
-          );
-          if (!append && !hasData && state.view === 'library') {
-            renderErrorState(err.message, err.apiUrl || state.lastApiUrl);
+            // Guard: if user navigated away to another folder or view while in flight, do NOT overwrite UI
+            if (currentFolder().id !== folderId || (!append && reqId !== activeFolderReqId)) {
+              return;
+            }
+
+            if (append) {
+              const seen = new Set(state.items.map((x) => x.id));
+              let added = 0;
+              items.forEach((it) => {
+                if (!seen.has(it.id)) {
+                  seen.add(it.id);
+                  state.items.push(it);
+                  added++;
+                }
+              });
+              state.nextToken = nextToken;
+              state.total = Math.max(total, state.items.length);
+              if (state.view === 'library' && !isOverlayOpen() && added > 0) renderMain();
+            } else {
+              const unchanged =
+                sameListIds(state.folders, folders) &&
+                sameListIds(state.items, items) &&
+                state.total === total &&
+                state.nextToken === nextToken;
+
+              // During silent background sync, never disturb an open lightbox/modal or unchanged view
+              if (silent && isOverlayOpen()) {
+                return;
+              }
+
+              state.folders = folders;
+              state.items = items;
+              state.total = total;
+              state.nextToken = nextToken;
+
+              if (state.view === 'library' && (!silent || !unchanged)) {
+                const prevScrollY = silent ? window.scrollY : null;
+                renderMain();
+                if (prevScrollY !== null) window.scrollTo({ top: prevScrollY, behavior: 'instant' });
+              }
+            }
+
+            if (!silent) setStatus('Đã đồng bộ', false);
+          } catch (err) {
+            if (currentFolder().id !== folderId || (!append && reqId !== activeFolderReqId)) {
+              return;
+            }
+            const hasData = state.folders.length > 0 || state.items.length > 0;
+            if (!silent) {
+              setStatus(
+                hasData
+                  ? 'Đang dùng bản đệm (ngoại tuyến)'
+                  : (err.name === 'AbortError' ? 'Hết thời gian chờ (60s)' : 'Lỗi kết nối Drive API'),
+                false
+              );
+            }
+            if (!append && !hasData && state.view === 'library' && !isOverlayOpen()) {
+              renderErrorState(err.message, err.apiUrl || state.lastApiUrl);
+            }
+          } finally {
+            inFlightRequests.delete(reqKey);
+            if (append) {
+              state.loadingMore = false;
+            } else if (reqId === activeFolderReqId) {
+              state.loading = false;
+            }
           }
-        } finally {
-          state.loading = false;
-          state.loadingMore = false;
-        }
+        })();
+
+        inFlightRequests.set(reqKey, task);
+        return task;
       }
 
       // Navigation
@@ -3109,9 +3242,21 @@
         window.focus();
       }
 
+      function prefetchLightboxNeighbors() {
+        if (!state.lbOpen || state.lbList.length < 2) return;
+        const nextItem = state.lbList[(state.lbIndex + 1) % state.lbList.length];
+        const prevItem = state.lbList[(state.lbIndex - 1 + state.lbList.length) % state.lbList.length];
+        [nextItem, prevItem].forEach((neighbor) => {
+          if (neighbor && !isVideoItem(neighbor)) {
+            preloadAndDecodeImage(getFullUrl(neighbor));
+          }
+        });
+      }
+
       function renderLightboxItem() {
         const item = state.lbList[state.lbIndex];
         if (!item) return;
+        const token = ++lbLoadToken;
         const vid = isVideoItem(item);
         const counter = `${state.lbIndex + 1} / ${state.lbList.length}`;
         elLbTitle.textContent = item.name || 'LITS Media';
@@ -3131,8 +3276,23 @@
           elLbIframe.src = '';
           elLbIframe.style.display = 'none';
           elLbImg.style.display = 'block';
-          elLbImg.src = getFullUrl(item);
           elLbImg.alt = item.name || '';
+
+          const fullUrl = getFullUrl(item);
+          const thumbUrl = getThumbUrl(item);
+
+          if (decodedImageCache.has(fullUrl)) {
+            elLbImg.src = fullUrl;
+          } else {
+            // Show w400 thumb immediately while w1600 full decodes offscreen
+            elLbImg.src = thumbUrl;
+            preloadAndDecodeImage(fullUrl).then((ok) => {
+              if (ok && state.lbOpen && token === lbLoadToken) {
+                elLbImg.src = fullUrl;
+              }
+            });
+          }
+          prefetchLightboxNeighbors();
         }
       }
 
@@ -3521,20 +3681,28 @@
         }
       });
 
-      // Infinite scroll via IntersectionObserver
+      // Guard popstate so closing lightbox/back never kicks user back to root unexpectedly
+      window.addEventListener('popstate', () => {
+        if (state.lbOpen) {
+          closeLightbox();
+        }
+      });
+
+      // Infinite scroll via IntersectionObserver (guarded against duplicate concurrent loads)
       const observer = new IntersectionObserver((entries) => {
         if (entries.some((en) => en.isIntersecting)) {
-          if (state.view === 'library' && state.nextToken && !state.loading && !state.loadingMore) {
+          if (state.view === 'library' && state.nextToken && !state.loading && !state.loadingMore && !isOverlayOpen()) {
             loadFolder(currentFolder().id, { append: true });
           }
         }
       }, { rootMargin: '600px 0px' });
       observer.observe(elSentinel);
 
-      // Throttled visibilitychange / focus auto-sync (45s)
+      // Throttled visibilitychange / focus auto-sync (45s) — never resets folderStack or disrupts overlays
       function handleResumeSync() {
         const now = Date.now();
         if (now - state.lastVisibilitySync < VISIBILITY_THROTTLE_MS) return;
+        if (isOverlayOpen()) return;
         state.lastVisibilitySync = now;
         loadAlbums({ silent: true });
         if (state.view === 'library') {
