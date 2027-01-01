@@ -912,21 +912,81 @@
 
     .folder-cover-fallback {
       position: relative;
-      width: 58px;
-      height: 58px;
+      width: 56px;
+      height: 56px;
       border-radius: 16px;
-      background: rgba(236, 245, 228, 0.14);
-      border: 1.5px solid rgba(236, 245, 228, 0.35);
-      box-shadow: inset 0 -2px 0 var(--lits-red);
-      color: #ECF5E4;
+      background: #DCEBD4;
+      border: 1px solid #C8DFBC;
+      color: #2E6F12;
       display: grid;
       place-items: center;
       margin-bottom: 18px;
     }
 
+    html[data-theme="dark"] .folder-cover-fallback {
+      background: #223528;
+      border-color: #324C39;
+      color: #A6D98A;
+    }
+
     .folder-cover-fallback svg {
-      width: 30px;
-      height: 30px;
+      width: 28px;
+      height: 28px;
+    }
+
+    .folder-card.no-cover {
+      background: linear-gradient(180deg, #F4F9F0 0%, #EAF3E4 100%);
+      border: 1px solid #D5E4CC;
+    }
+
+    html[data-theme="dark"] .folder-card.no-cover {
+      background: #162119;
+      border-color: #27392C;
+    }
+
+    .folder-card.no-cover .folder-cover {
+      background: transparent;
+    }
+
+    .folder-card.no-cover .folder-overlay {
+      background: linear-gradient(to top, rgba(244, 249, 240, 0.96) 0%, rgba(244, 249, 240, 0.65) 60%, transparent 100%);
+    }
+
+    html[data-theme="dark"] .folder-card.no-cover .folder-overlay {
+      background: linear-gradient(to top, rgba(22, 33, 25, 0.96) 0%, rgba(22, 33, 25, 0.65) 60%, transparent 100%);
+    }
+
+    .folder-card.no-cover .folder-name {
+      color: #14331D;
+      text-shadow: none;
+    }
+
+    html[data-theme="dark"] .folder-card.no-cover .folder-name {
+      color: #E8F3EB;
+    }
+
+    .folder-card.no-cover .folder-share-btn {
+      background: rgba(255, 255, 255, 0.85);
+      border: 1px solid #CFE0C5;
+      color: #14532D;
+    }
+
+    html[data-theme="dark"] .folder-card.no-cover .folder-share-btn {
+      background: rgba(23, 34, 27, 0.88);
+      border-color: #2E4635;
+      color: #B8E99F;
+    }
+
+    @media (hover: hover) {
+      .folder-card.no-cover .folder-share-btn:hover {
+        background: #FFFFFF;
+        border-color: var(--lits-red);
+        color: #14532D;
+      }
+      html[data-theme="dark"] .folder-card.no-cover .folder-share-btn:hover {
+        background: #1F3124;
+        border-color: var(--lits-red);
+      }
     }
 
     .folder-share-btn {
@@ -2812,14 +2872,14 @@
         });
       }
 
-      // Render Folder Card HTML (Full-bleed with gradient scrim overlay)
+      // Render Folder Card HTML (Full-bleed with gradient scrim overlay; soft mint when coverless)
       function renderFolderCardsHtml(folders) {
         return `<div class="folder-grid">
           ${folders.map((f) => `
-            <article class="folder-card" data-folder-id="${escapeHtml(f.id)}" data-folder-name="${escapeHtml(f.name)}">
+            <article class="folder-card ${f.cover ? '' : 'no-cover'}" data-folder-id="${escapeHtml(f.id)}" data-folder-name="${escapeHtml(f.name)}">
               <div class="folder-cover">
                 ${f.cover
-                  ? `<img src="${escapeHtml(f.cover)}" alt="${escapeHtml(f.name)}" loading="lazy" decoding="async" onerror="this.style.display='none';this.nextElementSibling.style.display='grid';" />
+                  ? `<img src="${escapeHtml(f.cover)}" alt="${escapeHtml(f.name)}" loading="lazy" decoding="async" onerror="this.style.display='none';this.nextElementSibling.style.display='grid';var c=this.closest('.folder-card');if(c)c.classList.add('no-cover');" />
                      <div class="folder-cover-fallback" style="display:none"><svg><use href="#ico-folder"/></svg></div>`
                   : `<div class="folder-cover-fallback"><svg><use href="#ico-folder"/></svg></div>`
                 }
