@@ -1,9 +1,10 @@
-const CACHE_NAME = 'lits-media-shell-v10';
+const CACHE_NAME = 'lits-media-shell-v11';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
   '/lits-logo-round.png',
+  '/favicon.ico',
   '/favicon.svg',
   '/apple-touch-icon.png',
   '/icon-192.png',
