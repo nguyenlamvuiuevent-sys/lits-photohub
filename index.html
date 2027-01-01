@@ -28,6 +28,9 @@
       --pill-border: #C7DFB8;
       --pill-text: #2E6F12;
       --pill-bg-hover: #DFF0D2;
+      --lits-red: #D90429;
+      --lits-red-soft: rgba(217, 4, 41, 0.08);
+      --lits-red-border: rgba(217, 4, 41, 0.28);
 
       --bg: #F7FAF5;
       --surface: #FFFFFF;
@@ -154,12 +157,48 @@
     }
 
     .brand-crest {
-      width: 40px;
-      height: 40px;
-      border-radius: 12px;
-      flex: 0 0 40px;
+      width: 42px;
+      height: 42px;
+      border-radius: 9999px;
+      flex: 0 0 42px;
       overflow: hidden;
-      box-shadow: var(--shadow-sm);
+      background: #FFFFFF;
+      border: 2px solid var(--lits-red-border);
+      box-shadow: 0 0 0 2px var(--lits-red-soft), var(--shadow-sm);
+    }
+
+    .brand-crest img,
+    .lits-round-logo {
+      width: 100%;
+      height: 100%;
+      border-radius: 9999px;
+      object-fit: cover;
+      aspect-ratio: 1 / 1;
+      display: block;
+    }
+
+    .modal-brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .modal-brand .brand-crest {
+      width: 28px;
+      height: 28px;
+      flex: 0 0 28px;
+    }
+
+    .emblem-round {
+      width: 52px;
+      height: 52px;
+      margin: 0 auto 10px;
+      border-radius: 9999px;
+      overflow: hidden;
+      background: #FFFFFF;
+      border: 2px solid var(--lits-red-border);
+      box-shadow: 0 0 0 3px var(--lits-red-soft);
     }
 
     .brand-meta {
@@ -413,10 +452,10 @@
     }
 
     .mobile-brand .brand-crest {
-      width: 32px;
-      height: 32px;
-      border-radius: 9px;
-      flex: 0 0 32px;
+      width: 34px;
+      height: 34px;
+      border-radius: 9999px;
+      flex: 0 0 34px;
     }
 
     .mobile-brand-name {
@@ -565,6 +604,14 @@
       font-weight: 600;
       white-space: nowrap;
       flex: 0 0 auto;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    @media (hover: hover) {
+      .quick-strip-add:hover {
+        border-color: var(--lits-red-border);
+        background: var(--lits-red-soft);
+      }
     }
 
     /* Content Container */
@@ -732,6 +779,16 @@
     .sync-dot.loading {
       background: #EAB308;
       animation: pulse 1s infinite;
+    }
+
+    .sync-dot.error {
+      background: var(--lits-red);
+      box-shadow: 0 0 0 3px var(--lits-red-soft);
+    }
+
+    .status-error-text {
+      color: var(--lits-red);
+      font-weight: 600;
     }
 
     @keyframes pulse {
@@ -910,14 +967,24 @@
       left: 4px;
       display: inline-flex;
       align-items: center;
-      gap: 3px;
+      gap: 4px;
       padding: 2px 7px;
       border-radius: 6px;
-      background: rgba(15, 23, 18, 0.82);
+      background: rgba(15, 23, 18, 0.84);
+      border: 1px solid var(--lits-red-border);
       color: #FFFFFF;
       font-size: 11px;
       font-weight: 700;
       pointer-events: none;
+    }
+
+    .tile-video-badge::before {
+      content: '';
+      width: 6px;
+      height: 6px;
+      border-radius: 9999px;
+      background: var(--lits-red);
+      flex: 0 0 6px;
     }
 
     .tile-select-badge {
@@ -1595,13 +1662,6 @@
 <body>
   <!-- Reusable SVG Sprite -->
   <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
-    <symbol id="lits-crest" viewBox="0 0 64 64">
-      <rect width="64" height="64" rx="16" fill="#14532D"/>
-      <circle cx="49" cy="15" r="16" fill="#166534"/>
-      <path d="M16 46V18h7.5v21.5H36V46H16z" fill="#ECF5E4"/>
-      <circle cx="44" cy="24" r="5.5" fill="#A3E635"/>
-      <path d="M40.5 34.5h7V46h-7V34.5z" fill="#ECF5E4"/>
-    </symbol>
     <symbol id="ico-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>
       <rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>
@@ -1664,7 +1724,7 @@
     <aside class="sidebar" aria-label="Điều hướng chính">
       <div class="brand-lockup">
         <div class="brand-crest">
-          <svg width="40" height="40"><use href="#lits-crest"/></svg>
+          <img class="lits-round-logo" src="/lits-logo-round.png" alt="Logo LITS" width="42" height="42" />
         </div>
         <div class="brand-meta">
           <div class="brand-title">Kho Hình Ảnh LITS</div>
@@ -1708,7 +1768,7 @@
         <div class="topbar-row">
           <div class="mobile-brand" onclick="switchView('library')">
             <div class="brand-crest">
-              <svg width="32" height="32"><use href="#lits-crest"/></svg>
+              <img class="lits-round-logo" src="/lits-logo-round.png" alt="Logo LITS" width="34" height="34" />
             </div>
             <span class="mobile-brand-name">LITS Media</span>
           </div>
@@ -1830,7 +1890,12 @@
   <div class="modal-backdrop" id="linkModalBackdrop">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="linkModalTitle">
       <div class="modal-header">
-        <h2 class="modal-title" id="linkModalTitle">Thêm link mới</h2>
+        <div class="modal-brand">
+          <div class="brand-crest">
+            <img class="lits-round-logo" src="/lits-logo-round.png" alt="Logo LITS" width="28" height="28" />
+          </div>
+          <h2 class="modal-title" id="linkModalTitle">Thêm link mới</h2>
+        </div>
         <button type="button" class="icon-btn" onclick="closeLinkModal()" aria-label="Đóng">✕</button>
       </div>
       <form id="linkForm">
@@ -1868,7 +1933,12 @@
   <div class="modal-backdrop" id="settingsModalBackdrop">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
       <div class="modal-header">
-        <h2 class="modal-title" id="settingsModalTitle">Cài đặt Kho Hình Ảnh LITS</h2>
+        <div class="modal-brand">
+          <div class="brand-crest">
+            <img class="lits-round-logo" src="/lits-logo-round.png" alt="Logo LITS" width="28" height="28" />
+          </div>
+          <h2 class="modal-title" id="settingsModalTitle">Cài đặt Kho Hình Ảnh LITS</h2>
+        </div>
         <button type="button" class="icon-btn" onclick="closeSettingsModal()" aria-label="Đóng">✕</button>
       </div>
       <div class="form-field">
@@ -2059,7 +2129,10 @@
       }
 
       function setStatus(text, isLoading = false) {
-        elStatusText.innerHTML = `<span class="sync-dot ${isLoading ? 'loading' : ''}"></span>${escapeHtml(text)}`;
+        const isErr = !isLoading && /(lỗi|hết thời gian|không thể)/i.test(String(text || ''));
+        const dotCls = isLoading ? 'loading' : (isErr ? 'error' : '');
+        const label = isErr ? `<span class="status-error-text">${escapeHtml(text)}</span>` : escapeHtml(text);
+        elStatusText.innerHTML = `<span class="sync-dot ${dotCls}"></span>${label}`;
         elRefreshBtn.classList.toggle('spinning', isLoading);
       }
 
@@ -2766,7 +2839,10 @@
         const testUrl = apiUrl || state.lastApiUrl || `${state.apiUrl}?mode=folder&folderId=${encodeURIComponent(ROOT_FOLDER_ID)}`;
         elMain.innerHTML = `
           <div class="empty-state">
-            <h3>Lỗi kết nối Drive API</h3>
+            <div class="emblem-round">
+              <img class="lits-round-logo" src="/lits-logo-round.png" alt="Logo LITS" width="52" height="52" />
+            </div>
+            <h3 style="color:var(--lits-red)">Lỗi kết nối Drive API</h3>
             <p style="margin:6px 0 10px">${escapeHtml(msg || 'Không thể kết nối tới Google Apps Script.')}</p>
             <div style="margin:10px auto 14px;padding:10px 12px;max-width:680px;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;font-size:12px;text-align:left;word-break:break-all;overflow-wrap:anywhere;">
               <div style="font-weight:700;color:var(--text);margin-bottom:4px;">API URL đang gọi:</div>

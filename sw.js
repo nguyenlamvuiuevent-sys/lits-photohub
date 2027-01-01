@@ -1,12 +1,14 @@
-const CACHE_NAME = 'lits-media-shell-v8';
+const CACHE_NAME = 'lits-media-shell-v9';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
+  '/lits-logo-round.png',
   '/favicon.svg',
   '/apple-touch-icon.png',
   '/icon-192.png',
-  '/icon-512.png'
+  '/icon-512.png',
+  '/icon-512-maskable.png'
 ];
 
 self.addEventListener('install', (event) => {
